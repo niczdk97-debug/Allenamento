@@ -187,3 +187,9 @@ body.con-timer { padding-bottom: calc(150px + env(safe-area-inset-bottom)); }
 .cal button:not(.ha) i { visibility: hidden; }
 /* con il timer attivo i messaggi salgono sopra la barra */
 body.con-timer .toast { bottom: calc(150px + env(safe-area-inset-bottom)); }
+
+/* suggerimento del carico */
+.sugg { font-size: 13px; color: var(--green); background: var(--greenbg); border-radius: 8px; padding: 6px 9px; margin-top: 6px; }
+
+/* testo più grande (Altro → Aspetto) */
+body.grande .wrap, body.grande nav, body.grande #timer, body.grande .toast, body.grande #ospite { zoom: 1.2; }

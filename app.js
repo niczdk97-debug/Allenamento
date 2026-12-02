@@ -15,7 +15,7 @@
    1. DATI E SALVATAGGIO
    ========================================================= */
 var CHIAVE = "allenamento-dati-v1";
-var VERSIONE_APP = "1.1.1";
+var VERSIONE_APP = "1.2";
 
 function datiVuoti() {
   return {
@@ -25,6 +25,9 @@ function datiVuoti() {
     sedute: [],              // allenamenti fatti: { id, data, nome, schedaId, programma, colore, settimana, durezza, nota, esercizi: [{ nome, unita, serie: [{kg, rip}] }] }
     programma: { attivo: false, inizio: null, settimanaManuale: 0, checkin: [] },
     misure: [],              // peso e misure: { id, data, peso, vita, fianchi, petto, braccio, coscia }
+    impostazioni: { testoGrande: false },
+    ultimoBackup: 0,         // quando è stato salvato l'ultimo backup (millisecondi)
+    backupRimandato: 0,      // "più tardi": fino a quando non mostrare il promemoria
     bozza: null              // allenamento in corso, salvato a ogni tocco per non perderlo
   };
 }
@@ -87,6 +90,8 @@ function normalizza(p, conBozza) {
       colore: tra(s.colore, ["green", "amber", "red", "red-day"], null),
       settimana: s.settimana ? Math.min(8, Math.max(1, Math.round(num(s.settimana)))) : null,
       durezza: Math.min(10, Math.max(0, Math.round(num(s.durezza)))), nota: testo(s.nota),
+      durata: Math.max(0, Math.round(num(s.durata))) || null,
+      record: (Array.isArray(s.record) ? s.record : []).map(function (r) { return testo(r); }),
       esercizi: s.esercizi.filter(function (e) { return eOggetto(e) && Array.isArray(e.serie); }).map(function (e) {
         return { nome: testo(e.nome), unita: tra(e.unita, UNITA, "kg"),
           serie: e.serie.filter(eOggetto).map(function (x) { return { kg: num(x.kg), rip: num(x.rip) }; }) };
@@ -110,6 +115,10 @@ function normalizza(p, conBozza) {
     ["peso", "vita", "fianchi", "petto", "braccio", "coscia"].forEach(function (k) { var v = numONull(m[k]); if (v) r[k] = v; });
     return r;
   });
+
+  d.impostazioni.testoGrande = !!(eOggetto(p.impostazioni) && p.impostazioni.testoGrande);
+  d.ultimoBackup = num(p.ultimoBackup);
+  d.backupRimandato = num(p.backupRimandato);
 
   // l'allenamento in corso si tiene solo dai propri dati, mai da un file esterno
   d.bozza = conBozza && eOggetto(p.bozza) && Array.isArray(p.bozza.esercizi) ? p.bozza : null;
@@ -294,14 +303,14 @@ var badgeEl = document.getElementById("badge");
 
 var VISTE = {
   oggi: vistaOggi, checkin: vistaCheckin, allena: vistaAllena,
-  storico: vistaStorico, seduta: vistaSeduta,
+  storico: vistaStorico, seduta: vistaSeduta, riepilogo: vistaRiepilogo,
   progressi: vistaProgressi, esercizio: vistaEsercizio,
   schede: vistaSchede, scheda: vistaScheda, programmi: vistaProgrammi,
   misure: vistaMisure,
   altro: vistaAltro, regole: vistaRegole
 };
 // a quale pulsante della barra appartiene ogni schermata
-var SEZIONE = { checkin: "oggi", allena: "oggi", seduta: "storico", esercizio: "progressi", misure: "progressi", scheda: "schede", programmi: "schede", regole: "altro" };
+var SEZIONE = { checkin: "oggi", allena: "oggi", riepilogo: "oggi", seduta: "storico", esercizio: "progressi", misure: "progressi", scheda: "schede", programmi: "schede", regole: "altro" };
 
 function vai(vista, param) {
   stato.vista = vista;
@@ -311,6 +320,8 @@ function vai(vista, param) {
 }
 
 function disegna() {
+  var imp = (stato.ospite && datiVeri ? datiVeri : D).impostazioni || {};
+  document.body.classList.toggle("grande", !!imp.testoGrande);
   var sez = SEZIONE[stato.vista] || stato.vista;
   document.querySelectorAll("nav button").forEach(function (b) {
     b.className = b.getAttribute("data-go") === sez ? "on" : "";
@@ -358,6 +369,15 @@ function vistaOggi() {
       + '<button class="btn" data-go="allena">Riprendi</button></div>';
   }
 
+  if (serveBackup()) {
+    var giorni = D.ultimoBackup ? Math.floor((Date.now() - D.ultimoBackup) / 86400000) : null;
+    h += '<div class="card" style="border-color:var(--amber)"><h3>💾 È ora di un backup</h3>'
+      + '<p class="sub" style="margin:6px 0 12px">Ultimo backup: ' + (giorni === null ? "mai" : giorni + " giorni fa") + '. '
+      + 'Salvalo e mandalo su WhatsApp o Drive: se il telefono si rompe, non perdi i tuoi allenamenti.</p>'
+      + '<button class="btn" data-act="esporta">Salva backup</button>'
+      + '<button class="btn ghost" data-act="backup-dopo">Più tardi</button></div>';
+  }
+
   if (D.programma.attivo) h += bloccoProgramma();
 
   // altri allenamenti
@@ -387,6 +407,14 @@ function vistaOggi() {
   h += '</div>';
 
   app.innerHTML = h;
+}
+
+// promemoria: dopo almeno 3 allenamenti, se sono passati 14 giorni dall'ultimo backup
+function serveBackup() {
+  if (D.sedute.length < 3) return false;
+  var ora = Date.now();
+  if (D.backupRimandato && ora < D.backupRimandato) return false;
+  return !D.ultimoBackup || ora - D.ultimoBackup > 14 * 86400000;
 }
 
 function bloccoProgramma() {
@@ -457,7 +485,7 @@ function aggiornaVerdetto() {
 
 /* ---------- ALLENAMENTO IN CORSO ---------- */
 function nuovaBozza(scheda) {
-  var b = { id: uid(), data: oggi(), nome: "Allenamento libero", schedaId: null, programma: null, colore: null, settimana: null, durezza: 6, nota: "", esercizi: [] };
+  var b = { id: uid(), inizio: Date.now(), data: oggi(), nome: "Allenamento libero", schedaId: null, programma: null, colore: null, settimana: null, durezza: 6, nota: "", esercizi: [] };
   if (scheda) {
     b.nome = scheda.nome; b.schedaId = scheda.id;
     var prog = D.programma.attivo && scheda.programma;
@@ -471,7 +499,7 @@ function nuovaBozza(scheda) {
       var n = prog ? seriePreviste(ex, i, b.settimana, b.colore) : (+ex.serie || 1);
       var righe = [];
       for (var k = 0; k < n; k++) righe.push({ kg: "", rip: "" });
-      b.esercizi.push({ nome: ex.nome, unita: ex.unita || "kg", recupero: secondiRecupero(ex.recupero), obiettivo: n + " × " + (ex.rip || "?") + (ex.recupero ? " · recupero " + ex.recupero : ""), nota: ex.nota || "", fig: ex.fig || null, serie: righe });
+      b.esercizi.push({ nome: ex.nome, unita: ex.unita || "kg", rip: ex.rip || "", recupero: secondiRecupero(ex.recupero), obiettivo: n + " × " + (ex.rip || "?") + (ex.recupero ? " · recupero " + ex.recupero : ""), nota: ex.nota || "", fig: ex.fig || null, serie: righe });
     });
   }
   return b;
@@ -495,13 +523,15 @@ function vistaAllena() {
   if (!b.esercizi.length) h += '<div class="empty">Nessun esercizio. Aggiungine uno qui sotto.</div>';
   b.esercizi.forEach(function (ex, i) {
     var prec = ultimaVolta(ex.nome, b.modificaId, b.data);
+    var sg = b.modificaId ? null : suggerimento(ex, prec, b);
     h += '<div class="ex"><div class="exhead"><div><h3>' + esc(ex.nome) + '</h3>'
       + (ex.obiettivo ? '<div class="last">' + esc(ex.obiettivo) + '</div>' : '')
       + (prec ? '<div class="last">ultima volta (' + dataBreve(prec.data) + '): ' + esc(testoSerie(prec.ex)) + '</div>' : '')
+      + (sg ? '<div class="sugg">💡 ' + esc(sg.testo) + '</div>' : '')
       + '</div><button class="x" data-act="togli-esercizio" data-i="' + i + '" aria-label="Togli esercizio">×</button></div>';
     ex.serie.forEach(function (s, k) {
       var pr = prec && prec.ex.serie[k];
-      h += '<div class="setline"><span class="n">' + (k + 1) + '</span>' + campiSerie(ex.unita, i, k, s, pr) + '</div>';
+      h += '<div class="setline"><span class="n">' + (k + 1) + '</span>' + campiSerie(ex.unita, i, k, s, pr, sg && sg.kg) + '</div>';
     });
     var rec = ex.recupero || recuperoConosciuto(ex.nome);
     h += '<div class="row mt" style="align-items:center"><button class="linkbtn" data-act="aggiungi-serie" data-i="' + i + '">+ serie</button>'
@@ -535,7 +565,7 @@ function vistaAllena() {
   app.innerHTML = h;
 }
 
-function campiSerie(unita, i, k, s, prec) {
+function campiSerie(unita, i, k, s, prec, kgSuggerito) {
   var att = ' inputmode="decimal" type="text" data-i="' + i + '" data-s="' + k + '"';
   function ph(v, suf) { return v ? ' placeholder="' + esc(v) + (suf || "") + '"' : ''; }
   if (unita === "sec" || unita === "min") {
@@ -543,10 +573,52 @@ function campiSerie(unita, i, k, s, prec) {
   }
   var h = "";
   if (unita !== "corpo") {
-    h += '<input' + att + ' data-f="kg" value="' + esc(s.kg) + '"' + (ph(prec && prec.kg) || ' placeholder="kg"') + '><span class="u">kg</span>';
+    h += '<input' + att + ' data-f="kg" value="' + esc(s.kg) + '"' + (ph(kgSuggerito || (prec && prec.kg)) || ' placeholder="kg"') + '><span class="u">kg</span>';
   }
   h += '<input' + att.replace("decimal", "numeric") + ' data-f="rip" value="' + esc(s.rip) + '"' + (ph(prec && prec.rip) || ' placeholder="rip."') + '><span class="u">rip.</span>';
   return h;
+}
+
+/* ---------- SUGGERIMENTO DEL CARICO ----------
+   Guarda l'ultima volta: se hai fatto tutte le ripetizioni al carico più alto, propone di salire.
+   Nel programma 8 settimane segue le sue regole: +1 kg al massimo, niente aumenti nelle
+   settimane di scarico (4 e 8), -20% nei giorni gialli. */
+function rangeRip(t) {
+  var s = String(t || ""), m = s.match(/(\d+)\s*(?:-|–|a)\s*(\d+)/);
+  if (m) return { min: +m[1], max: +m[2] };
+  var n = s.match(/^\s*(\d+)/);
+  return n ? { min: +n[1], max: +n[1] } : null;
+}
+function ripConosciute(nome) {
+  var k = chiaveNome(nome);
+  for (var i = 0; i < D.schede.length; i++)
+    for (var j = 0; j < D.schede[i].esercizi.length; j++)
+      if (chiaveNome(D.schede[i].esercizi[j].nome) === k) return D.schede[i].esercizi[j].rip;
+  return "";
+}
+function mezzoKg(x) { return Math.round(x * 2) / 2; }
+
+function suggerimento(ex, prec, b) {
+  if (ex.unita !== "kg" || !prec) return null;
+  var r = rangeRip(ex.rip || ripConosciute(ex.nome));
+  if (!r) return null;
+  var serie = prec.ex.serie.filter(function (x) { return x.kg > 0; });
+  if (!serie.length) return null;
+  var kg = Math.max.apply(null, serie.map(function (x) { return x.kg; }));
+  var alTop = serie.filter(function (x) { return x.kg === kg; });
+  var prog = !!b.programma;
+
+  if (prog && b.colore === "amber") {
+    var giu = mezzoKg(kg * 0.8);
+    return { kg: giu, testo: "Giornata gialla: carico −20%, circa " + giu + " kg." };
+  }
+  if (prog && (b.settimana === 4 || b.settimana === 8)) return { kg: kg, testo: "Settimana di scarico: resta a " + kg + " kg." };
+  if (alTop.every(function (x) { return x.rip >= r.max; })) {
+    var passo = prog ? 1 : (kg < 20 ? 1 : 2.5), su = mezzoKg(kg + passo);
+    return { kg: su, testo: "Ultima volta hai fatto tutte le ripetizioni: prova " + su + " kg (+" + passo + ")." };
+  }
+  if (alTop.some(function (x) { return x.rip < r.min; })) return { kg: kg, testo: "Qualche serie sotto le " + r.min + " ripetizioni: resta a " + kg + " kg." };
+  return { kg: kg, testo: "Stesso carico (" + kg + " kg): prova a fare qualche ripetizione in più." };
 }
 
 function figura(chiave, etichetta) {
@@ -616,6 +688,62 @@ function calendario() {
 
 function trovaSeduta(id) { for (var i = 0; i < D.sedute.length; i++) if (D.sedute[i].id === id) return D.sedute[i]; return null; }
 
+/* ---------- RECORD E RIEPILOGO ---------- */
+// il valore che conta per un esercizio: peso massimo, oppure ripetizioni/durata massime
+function migliore(ex) {
+  var kg = Math.max.apply(null, ex.serie.map(function (x) { return x.kg || 0; }).concat([0]));
+  if (ex.unita === "kg" && kg > 0) return { v: kg, tipo: "kg", suf: " kg" };
+  var rip = Math.max.apply(null, ex.serie.map(function (x) { return x.rip || 0; }).concat([0]));
+  return { v: rip, tipo: ex.unita === "sec" ? "sec" : ex.unita === "min" ? "min" : "rip", suf: ex.unita === "sec" ? " s" : ex.unita === "min" ? " min" : " rip." };
+}
+// record = meglio di tutte le volte precedenti (la prima volta non conta come record)
+function calcolaRecord(s) {
+  var out = [];
+  s.esercizi.forEach(function (ex) {
+    var ora = migliore(ex), prima = null, k = chiaveNome(ex.nome);
+    if (!ora.v) return;
+    D.sedute.forEach(function (altra) {
+      if (altra.id === s.id) return;
+      altra.esercizi.forEach(function (e) {
+        if (chiaveNome(e.nome) !== k) return;
+        var m = migliore(e);
+        if (m.tipo === ora.tipo && (prima === null || m.v > prima)) prima = m.v;
+      });
+    });
+    if (prima !== null && ora.v > prima) out.push({ nome: ex.nome, ora: ora.v, prima: prima, suf: ora.suf });
+  });
+  return out;
+}
+
+function vistaRiepilogo() {
+  var p = stato.param || {}, s = trovaSeduta(p.id);
+  if (!s) { vai("oggi"); return; }
+  titolo("Allenamento salvato");
+  var serie = 0, volume = 0;
+  s.esercizi.forEach(function (ex) { ex.serie.forEach(function (x) { serie++; volume += (x.kg || 0) * (x.rip || 0); }); });
+  var rec = p.record || [];
+  var h = '<div class="card" style="text-align:center"><div style="font-size:40px">' + (rec.length ? "🏆" : "💪") + '</div>'
+    + '<h3 style="font-size:18px">' + (rec.length ? (rec.length === 1 ? "Nuovo record!" : rec.length + " nuovi record!") : "Fatto, ottimo lavoro") + '</h3>'
+    + '<p class="sub">' + esc(s.nome) + ' · ' + dataLunga(s.data) + '</p></div>';
+  h += '<div class="card tight">'
+    + (s.durata ? '<div class="kv"><span>Durata</span><span>' + s.durata + ' min</span></div>' : '')
+    + '<div class="kv"><span>Esercizi</span><span>' + s.esercizi.length + '</span></div>'
+    + '<div class="kv"><span>Serie</span><span>' + serie + '</span></div>'
+    + (volume ? '<div class="kv"><span>Kg sollevati in totale</span><span>' + Math.round(volume).toLocaleString("it-IT") + ' kg</span></div>' : '')
+    + (s.durezza ? '<div class="kv"><span>Fatica</span><span>' + s.durezza + ' / 10</span></div>' : '')
+    + '</div>';
+  if (rec.length) {
+    h += '<h2>Record battuti</h2><div class="card tight">' + rec.map(function (r) {
+      return '<div class="kv"><span>🏆 ' + esc(r.nome) + '</span><span><b style="color:var(--green)">' + esc(r.ora + r.suf) + '</b> (prima ' + esc(r.prima + r.suf) + ')</span></div>';
+    }).join("") + '</div>';
+  } else {
+    h += '<p class="sub" style="margin-bottom:12px">Nessun record oggi: è normale. La costanza conta più dei record.</p>';
+  }
+  h += '<button class="btn" data-go="oggi">Torna a Oggi</button>'
+    + '<button class="btn ghost" data-act="apri-seduta" data-id="' + s.id + '">Vedi il dettaglio</button>';
+  app.innerHTML = h;
+}
+
 function vistaSeduta() {
   var s = trovaSeduta(stato.param);
   if (!s) { vai("storico"); return; }
@@ -623,6 +751,7 @@ function vistaSeduta() {
   var h = '<div class="card tight"><div class="kv"><span>Data</span><span>' + dataLunga(s.data) + '</span></div>';
   if (s.colore && COLORE_CLASSE[s.colore]) h += '<div class="kv"><span>Giornata</span><span><span class="pill ' + COLORE_CLASSE[s.colore] + '">' + COLORE_NOME[s.colore] + '</span></span></div>';
   if (s.settimana) h += '<div class="kv"><span>Settimana del programma</span><span>' + s.settimana + '</span></div>';
+  if (s.durata) h += '<div class="kv"><span>Durata</span><span>' + s.durata + ' min</span></div>';
   if (s.durezza) h += '<div class="kv"><span>Fatica</span><span>' + s.durezza + ' / 10</span></div>';
   h += '</div>';
   if (s.nota) h += '<div class="card"><h3>Note</h3><p class="sub" style="white-space:pre-wrap">' + esc(s.nota) + '</p></div>';
@@ -630,7 +759,8 @@ function vistaSeduta() {
   if (s.esercizi.length) {
     h += '<div class="card tight">';
     s.esercizi.forEach(function (ex) {
-      h += '<div class="kv" style="display:block"><b>' + esc(ex.nome) + '</b><div class="sub">' + esc(testoSerie(ex)) + '</div></div>';
+      var eRec = (s.record || []).some(function (r) { return chiaveNome(r) === chiaveNome(ex.nome); });
+      h += '<div class="kv" style="display:block"><b>' + esc(ex.nome) + (eRec ? ' 🏆' : '') + '</b><div class="sub">' + esc(testoSerie(ex)) + '</div></div>';
     });
     h += '</div>';
   }
@@ -894,9 +1024,13 @@ function vistaAltro() {
   }
   h += '</div>';
 
+  h += '<div class="card"><h3>Aspetto</h3><div class="kv"><span>Testo più grande</span>'
+    + '<span><button class="btn ' + (D.impostazioni.testoGrande ? "" : "ghost ") + 'sm" data-act="testo-grande">' + (D.impostazioni.testoGrande ? "Sì" : "No") + '</button></span></div></div>';
+
   h += '<div class="card"><h3>Backup</h3>'
     + '<p class="sub" style="margin:6px 0 12px">I dati stanno solo su questo telefono. Se disinstalli l\'app o cancelli i dati di Chrome si perdono. '
     + 'Ogni tanto salva un backup: è un file che finisce nei Download. Puoi mandarlo su WhatsApp o Drive per tenerlo al sicuro.</p>'
+    + '<p class="sub" style="margin-bottom:12px"><b>Ultimo backup:</b> ' + (D.ultimoBackup ? dataLunga(isoDi(new Date(D.ultimoBackup))) : "mai") + '</p>'
     + '<button class="btn" data-act="esporta">Salva backup</button>'
     + '<button class="btn ghost" data-act="importa">Ripristina da un backup</button>'
     + '<input type="file" id="file-backup" accept="application/json,.json" hidden></div>';
@@ -997,13 +1131,21 @@ var AZIONI = {
     });
     if (!esercizi.length && !confirm("Non hai scritto nessuna serie. Salvare lo stesso?")) return;
     var s = { id: b.modificaId || b.id, creata: b.creata || Date.now(), data: b.data || oggi(), nome: b.nome, schedaId: b.schedaId, programma: b.programma,
-      colore: b.colore, settimana: b.settimana, durezza: b.durezza, nota: b.nota, esercizi: esercizi };
+      colore: b.colore, settimana: b.settimana, durezza: b.durezza, nota: b.nota, esercizi: esercizi, durata: b.durata || null, record: [] };
+    if (!b.modificaId && b.inizio && s.data === oggi()) { // durata solo se l'allenamento è di oggi
+      var min = Math.round((Date.now() - b.inizio) / 60000);
+      if (min >= 1 && min <= 300) s.durata = min;
+    }
+    var nuoviRecord = calcolaRecord(s);
+    s.record = nuoviRecord.map(function (r) { return r.nome; });
     var esiste = D.sedute.some(function (x) { return x.id === s.id; });
     if (esiste) D.sedute = D.sedute.map(function (x) { return x.id === s.id ? s : x; });
     else D.sedute.push(s); // anche se l'originale era stato eliminato nel frattempo
     if (D.programma.attivo && b.programma && !D.programma.inizio) D.programma.inizio = s.data;
     D.bozza = null;
-    salva(); avviso("Allenamento salvato."); vai("seduta", s.id);
+    salva();
+    if (b.modificaId) { avviso("Modifiche salvate."); vai("seduta", s.id); }
+    else vai("riepilogo", { id: s.id, record: nuoviRecord });
   },
   "annulla-allenamento": function () {
     var b = D.bozza;
@@ -1133,6 +1275,8 @@ var AZIONI = {
   },
 
   "esporta": esporta,
+  "backup-dopo": function () { D.backupRimandato = Date.now() + 3 * 86400000; salva(); disegna(); },
+  "testo-grande": function () { D.impostazioni.testoGrande = !D.impostazioni.testoGrande; salva(); disegna(); },
   "importa": function () { document.getElementById("file-backup").click(); },
   "reset": function () {
     if (!confirm("Cancellare davvero tutti i dati su questo telefono?")) return;
@@ -1219,7 +1363,7 @@ function esporta() {
   try {
     var file = new File([blob], nome, { type: "application/json" });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      navigator.share({ files: [file], title: nome }).catch(function () { scarica(blob, nome); });
+      navigator.share({ files: [file], title: nome }).then(backupFatto).catch(function () { scarica(blob, nome); });
       return;
     }
   } catch (e) { /* si passa al download */ }
@@ -1231,6 +1375,12 @@ function scarica(blob, nome) {
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(function () { URL.revokeObjectURL(a.href); }, 2000);
   avviso("Backup salvato nei Download.");
+  backupFatto();
+}
+function backupFatto() {
+  if (stato.ospite) return;
+  D.ultimoBackup = Date.now(); D.backupRimandato = 0; salva();
+  if (stato.vista === "oggi" || stato.vista === "altro") disegna();
 }
 function importa(file) {
   var r = new FileReader();

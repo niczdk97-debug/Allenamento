@@ -144,3 +144,44 @@ nav button span { display: block; font-size: 17px; line-height: 1.2; margin-bott
   background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 10px; font-size: 14px; z-index: 10;
   max-width: calc(100% - 32px);
 }
+
+/* timer di recupero */
+#timer {
+  position: fixed; left: 12px; right: 12px; bottom: calc(70px + env(safe-area-inset-bottom)); z-index: 6;
+  max-width: 576px; margin: 0 auto;
+  display: flex; align-items: center; gap: 8px; padding: 10px 12px;
+  background: var(--ink); color: var(--bg); border-radius: 14px;
+}
+#timer[hidden] { display: none; }
+#timer-testo { flex: 1; font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+#timer button { background: transparent; color: var(--bg); border: 1px solid currentColor; border-radius: 10px; padding: 7px 12px; font-size: 14px; font-weight: 600; opacity: .9; }
+body.con-timer { padding-bottom: calc(150px + env(safe-area-inset-bottom)); }
+
+/* modalità sola lettura (dati di un'altra persona) */
+#ospite {
+  position: sticky; top: 0; z-index: 7; display: flex; align-items: center; gap: 10px;
+  padding: 10px 16px; background: var(--amberbg); color: var(--amber); font-size: 14px; font-weight: 600;
+}
+#ospite[hidden] { display: none; }
+#ospite span { flex: 1; }
+#ospite button { background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; font-size: 13px; font-weight: 600; }
+
+/* selettore a due voci */
+.seg { display: flex; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 3px; margin-bottom: 12px; }
+.seg button { flex: 1; background: none; border: none; padding: 9px; border-radius: 9px; font-size: 14px; font-weight: 600; color: var(--muted); }
+.seg button.on { background: var(--ink); color: var(--bg); }
+
+/* calendario */
+.calhead { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.cal { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; text-align: center; }
+.cal .gs { font-size: 11px; color: var(--muted); font-weight: 600; padding: 4px 0; }
+.cal button {
+  aspect-ratio: 1; border: 1px solid transparent; background: none; border-radius: 10px; font-size: 14px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 0;
+}
+.cal button.vuoto { visibility: hidden; }
+.cal button.oggi { border-color: var(--line); font-weight: 700; }
+.cal button.sel { background: var(--ink); color: var(--bg); }
+.cal button i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); display: block; }
+.cal button i.rossa { background: var(--red); }
+.cal button:not(.ha) i { visibility: hidden; }

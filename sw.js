@@ -3,14 +3,14 @@
   IMPORTANTE: ogni volta che modifichi un file dell'app, aumenta il numero di VERSIONE qui sotto,
   altrimenti i telefoni continuano a usare la copia vecchia.
 */
-var VERSIONE = "allenamento-v1";
+var VERSIONE = "allenamento-v2";
 var FILE = [
-  "./", "index.html", "style.css", "app.js", "programma.js", "manifest.webmanifest",
+  "./", "index.html", "style.css", "app.js", "programma.js", "programmi.js", "manifest.webmanifest",
   "icons/icon-192.png", "icons/icon-512.png", "icons/icon-maskable-512.png"
 ];
 
 self.addEventListener("install", function (e) {
-  e.waitUntil(caches.open(VERSIONE).then(function (c) { return c.addAll(FILE); }).then(function () { return self.skipWaiting(); }));
+  e.waitUntil(caches.open(VERSIONE).then(function (c) { return c.addAll(FILE.map(function (f) { return new Request(f, { cache: "reload" }); })); }).then(function () { return self.skipWaiting(); }));
 });
 
 self.addEventListener("activate", function (e) {

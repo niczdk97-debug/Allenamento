@@ -10,12 +10,20 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <div id="ospite" hidden></div>
   <div class="wrap">
     <header>
       <h1 id="titolo">Allenamento</h1>
       <span class="badge" id="badge" hidden></span>
     </header>
     <main id="app"></main>
+  </div>
+
+  <!-- timer di recupero: compare sopra la barra quando è attivo -->
+  <div id="timer" hidden>
+    <span id="timer-testo">0:00</span>
+    <button data-act="timer-piu">+15 s</button>
+    <button data-act="timer-stop">Stop</button>
   </div>
 
   <nav id="nav">
@@ -28,6 +36,7 @@
 
   <!-- programma.js contiene solo dati, app.js tutta la logica -->
   <script src="programma.js"></script>
+  <script src="programmi.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

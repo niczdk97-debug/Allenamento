@@ -18,6 +18,7 @@ Niente da installare o compilare: sono file di testo.
 | `style.css` | colori e aspetto (i colori sono tutti in cima) |
 | `app.js` | tutta la logica, divisa in sezioni commentate |
 | `programma.js` | solo dati: il programma di 8 settimane, regole, schemi |
+| `programmi.js` | solo dati: i programmi pronti (full body, upper/lower...) |
 | `sw.js` | fa funzionare l'app offline |
 | `manifest.webmanifest` | nome e icona dell'app installata |
 

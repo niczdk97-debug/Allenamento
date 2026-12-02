@@ -3,7 +3,7 @@
   IMPORTANTE: ogni volta che modifichi un file dell'app, aumenta il numero di VERSIONE qui sotto,
   altrimenti i telefoni continuano a usare la copia vecchia.
 */
-var VERSIONE = "allenamento-v2";
+var VERSIONE = "allenamento-v3";
 var FILE = [
   "./", "index.html", "style.css", "app.js", "programma.js", "programmi.js", "manifest.webmanifest",
   "icons/icon-192.png", "icons/icon-512.png", "icons/icon-maskable-512.png"

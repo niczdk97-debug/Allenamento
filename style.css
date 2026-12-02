@@ -185,3 +185,5 @@ body.con-timer { padding-bottom: calc(150px + env(safe-area-inset-bottom)); }
 .cal button i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); display: block; }
 .cal button i.rossa { background: var(--red); }
 .cal button:not(.ha) i { visibility: hidden; }
+/* con il timer attivo i messaggi salgono sopra la barra */
+body.con-timer .toast { bottom: calc(150px + env(safe-area-inset-bottom)); }

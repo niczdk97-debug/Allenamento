@@ -15,7 +15,7 @@
    1. DATI E SALVATAGGIO
    ========================================================= */
 var CHIAVE = "allenamento-dati-v1";
-var VERSIONE_APP = "1.1";
+var VERSIONE_APP = "1.1.1";
 
 function datiVuoti() {
   return {
@@ -34,7 +34,7 @@ var D = datiVuoti();
 function carica() {
   try {
     var raw = localStorage.getItem(CHIAVE);
-    if (raw) D = normalizza(JSON.parse(raw));
+    if (raw) D = normalizza(JSON.parse(raw), true);
   } catch (e) { /* memoria non disponibile: si lavora senza salvare */ }
 }
 
@@ -44,38 +44,75 @@ function salva() {
   catch (e) { avviso("Attenzione: non riesco a salvare sul telefono."); }
 }
 
-// Rende sicuri dati vecchi o importati da un backup
-function normalizza(p) {
+/*
+  Rende sicuri dati vecchi o importati da un backup.
+  Ogni campo viene ricostruito con il tipo giusto (testo, numero, data, scelta da un elenco):
+  così un file rovinato non blocca l'app, e un file scritto apposta non può inserire codice nella pagina.
+*/
+var RE_DATA = /^\d{4}-\d{2}-\d{2}$/;
+function testo(v, def) { return v == null ? (def || "") : String(v); }
+function num(v) { var n = parseFloat(v); return isFinite(n) ? n : 0; }
+function numONull(v) { var n = parseFloat(v); return isFinite(n) && n > 0 ? n : null; }
+function idSicuro(v) { var s = String(v || "").replace(/[^A-Za-z0-9_-]/g, ""); return s || uid(); }
+function tra(v, ammessi, def) { return ammessi.indexOf(v) > -1 ? v : def; }
+function eOggetto(x) { return x && typeof x === "object"; }
+var UNITA = ["kg", "corpo", "sec", "min"];
+
+function normalizza(p, conBozza) {
   var d = datiVuoti();
-  if (!p || typeof p !== "object") return d;
+  if (!eOggetto(p)) return d;
   d.avviato = !!p.avviato;
-  // si tengono solo le voci ben formate, così un file rovinato non blocca l'app
+
   d.schede = (Array.isArray(p.schede) ? p.schede : []).filter(function (s) {
-    return s && typeof s === "object" && Array.isArray(s.esercizi);
+    return eOggetto(s) && Array.isArray(s.esercizi);
   }).map(function (s) {
-    s.id = s.id || uid(); s.nome = String(s.nome || "Scheda"); s.nota = s.nota || "";
-    s.esercizi = s.esercizi.filter(function (e) { return e && typeof e === "object"; });
-    s.esercizi.forEach(function (e) { e.nome = String(e.nome || ""); });
-    return s;
+    return {
+      id: idSicuro(s.id), nome: testo(s.nome, "Scheda"), nota: testo(s.nota),
+      programma: tra(s.programma, ["A", "B", "C", "D"], null),
+      esercizi: s.esercizi.filter(eOggetto).map(function (e) {
+        return { nome: testo(e.nome), serie: Math.max(1, Math.round(num(e.serie)) || 1), rip: testo(e.rip), recupero: testo(e.recupero),
+          unita: tra(e.unita, UNITA, "kg"), nota: testo(e.nota), core: !!e.core,
+          fig: (typeof PROGRAMMA !== "undefined" && PROGRAMMA.figure.hasOwnProperty(e.fig)) ? e.fig : null };
+      })
+    };
   });
+
   d.sedute = (Array.isArray(p.sedute) ? p.sedute : []).filter(function (s) {
-    return s && typeof s === "object" && /^\d{4}-\d{2}-\d{2}$/.test(s.data) && Array.isArray(s.esercizi);
+    return eOggetto(s) && RE_DATA.test(s.data) && Array.isArray(s.esercizi);
   }).map(function (s) {
-    s.id = s.id || uid(); s.nome = String(s.nome || "Allenamento");
-    s.esercizi = s.esercizi.filter(function (e) { return e && typeof e === "object" && Array.isArray(e.serie); });
-    s.esercizi.forEach(function (e) { e.nome = String(e.nome || ""); e.unita = e.unita || "kg"; });
-    return s;
+    return {
+      id: idSicuro(s.id), creata: num(s.creata), data: s.data, nome: testo(s.nome, "Allenamento"),
+      schedaId: s.schedaId ? idSicuro(s.schedaId) : null,
+      programma: tra(s.programma, ["A", "B", "C", "D", "RED"], null),
+      colore: tra(s.colore, ["green", "amber", "red", "red-day"], null),
+      settimana: s.settimana ? Math.min(8, Math.max(1, Math.round(num(s.settimana)))) : null,
+      durezza: Math.min(10, Math.max(0, Math.round(num(s.durezza)))), nota: testo(s.nota),
+      esercizi: s.esercizi.filter(function (e) { return eOggetto(e) && Array.isArray(e.serie); }).map(function (e) {
+        return { nome: testo(e.nome), unita: tra(e.unita, UNITA, "kg"),
+          serie: e.serie.filter(eOggetto).map(function (x) { return { kg: num(x.kg), rip: num(x.rip) }; }) };
+      })
+    };
   });
-  if (p.programma && typeof p.programma === "object") {
+
+  if (eOggetto(p.programma)) {
     d.programma.attivo = !!p.programma.attivo;
-    d.programma.inizio = p.programma.inizio || null;
-    d.programma.settimanaManuale = +p.programma.settimanaManuale || 0;
-    d.programma.checkin = Array.isArray(p.programma.checkin) ? p.programma.checkin : [];
+    d.programma.inizio = RE_DATA.test(p.programma.inizio) ? p.programma.inizio : null;
+    d.programma.settimanaManuale = Math.min(8, Math.max(0, Math.round(num(p.programma.settimanaManuale))));
+    d.programma.checkin = (Array.isArray(p.programma.checkin) ? p.programma.checkin : []).filter(function (c) {
+      return eOggetto(c) && RE_DATA.test(c.data);
+    }).map(function (c) { return { data: c.data, dolore: num(c.dolore), energia: num(c.energia), sonno: num(c.sonno) }; });
   }
+
   d.misure = (Array.isArray(p.misure) ? p.misure : []).filter(function (m) {
-    return m && typeof m === "object" && /^\d{4}-\d{2}-\d{2}$/.test(m.data);
-  }).map(function (m) { m.id = m.id || uid(); return m; });
-  d.bozza = p.bozza && Array.isArray(p.bozza.esercizi) ? p.bozza : null;
+    return eOggetto(m) && RE_DATA.test(m.data);
+  }).map(function (m) {
+    var r = { id: idSicuro(m.id), data: m.data };
+    ["peso", "vita", "fianchi", "petto", "braccio", "coscia"].forEach(function (k) { var v = numONull(m[k]); if (v) r[k] = v; });
+    return r;
+  });
+
+  // l'allenamento in corso si tiene solo dai propri dati, mai da un file esterno
+  d.bozza = conBozza && eOggetto(p.bozza) && Array.isArray(p.bozza.esercizi) ? p.bozza : null;
   return d;
 }
 
@@ -122,12 +159,16 @@ function copia(o) { return JSON.parse(JSON.stringify(o)); }
 
 var ETICHETTA_UNITA = { kg: "peso", corpo: "corpo libero", sec: "secondi", min: "minuti" };
 
-// "90 s" -> 90, "2 min" -> 120, testo vuoto -> 90
+// "90 s" -> 90, "2 min" -> 120, "1:30" -> 90, "2-3 min" -> 120 (si usa il primo numero), testo vuoto -> 90
 function secondiRecupero(t) {
-  var m = String(t || "").match(/(\d+(?:[.,]\d+)?)\s*(min|m\b|')?/i);
+  var s = String(t || "").toLowerCase();
+  var mmss = s.match(/(\d+):(\d{2})/);
+  if (mmss) return Math.max(5, +mmss[1] * 60 + +mmss[2]);
+  var m = s.match(/\d+(?:[.,]\d+)?/);
   if (!m) return 90;
-  var n = parseFloat(m[1].replace(",", "."));
-  return Math.max(5, Math.round(m[2] ? n * 60 : n));
+  var n = parseFloat(m[0].replace(",", "."));
+  var minuti = /min|'|\d\s*m\b/.test(s);
+  return Math.max(5, Math.round(minuti ? n * 60 : n));
 }
 function mmss(sec) { return Math.floor(sec / 60) + ":" + due(sec % 60); }
 
@@ -628,7 +669,7 @@ function vistaProgressi() {
   var hm = '<div class="card tight"><button class="item" data-act="apri-misure"><span><b>Peso e misure</b><br><span class="sub">';
   if (ms.length) {
     var ult = ms[ms.length - 1], dif = Math.round((ult.peso - ms[0].peso) * 10) / 10;
-    hm += 'ultimo: ' + ult.peso + ' kg (' + dataBreve(ult.data) + ')' + (ms.length > 1 ? ' · ' + (dif > 0 ? "+" : "") + dif + ' kg dall\'inizio' : '');
+    hm += 'ultimo: ' + esc(ult.peso) + ' kg (' + dataBreve(ult.data) + ')' + (ms.length > 1 ? ' · ' + (dif > 0 ? "+" : "") + dif + ' kg dall\'inizio' : '');
   } else hm += D.misure.length ? D.misure.length + ' rilevazioni' : 'segna il peso e le misure nel tempo';
   hm += '</span></span><span class="r chev"></span></button></div>';
 
@@ -691,7 +732,7 @@ function linea(punti, suffisso) {
   var ultimo = punti.length - 1;
   s += '<text x="' + X(0) + '" y="' + (H + 14) + '" text-anchor="start">' + dataBreve(punti[0].data) + '</text>';
   if (ultimo > 0) s += '<text x="' + X(ultimo) + '" y="' + (H + 14) + '" text-anchor="end">' + dataBreve(punti[ultimo].data) + '</text>';
-  s += '<text x="' + X(ultimo) + '" y="' + (Y(punti[ultimo].v) - 8) + '" text-anchor="end">' + punti[ultimo].v + suffisso + '</text>';
+  s += '<text x="' + X(ultimo) + '" y="' + (Y(punti[ultimo].v) - 8) + '" text-anchor="end">' + esc(punti[ultimo].v + suffisso) + '</text>';
   return s + '</svg>';
 }
 
@@ -1198,7 +1239,7 @@ function importa(file) {
       var p = JSON.parse(r.result);
       if (!p || !Array.isArray(p.sedute) || !Array.isArray(p.schede)) throw new Error("formato");
       var nuovi = normalizza(p); // controllato PRIMA di toccare i dati attuali
-      if (!nuovi.sedute.length && !nuovi.schede.length) throw new Error("vuoto");
+      if (!nuovi.sedute.length && !nuovi.schede.length && !nuovi.misure.length) throw new Error("vuoto");
       var scartate = p.sedute.length - nuovi.sedute.length;
       if (!confirm("Il backup contiene " + nuovi.sedute.length + " allenamenti" + (scartate > 0 ? " (" + scartate + " illeggibili verranno saltati)" : "") + ". Sostituire i dati attuali?")) return;
       D = nuovi; D.avviato = true; salva(); avviso("Backup ripristinato."); vai("oggi");

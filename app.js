@@ -15,7 +15,7 @@
    1. DATI E SALVATAGGIO
    ========================================================= */
 var CHIAVE = "allenamento-dati-v1";
-var VERSIONE_APP = "1.2";
+var VERSIONE_APP = "1.2.1";
 
 function datiVuoti() {
   return {
@@ -53,7 +53,7 @@ function salva() {
   così un file rovinato non blocca l'app, e un file scritto apposta non può inserire codice nella pagina.
 */
 var RE_DATA = /^\d{4}-\d{2}-\d{2}$/;
-function testo(v, def) { return v == null ? (def || "") : String(v); }
+function testo(v, def) { return typeof v === "string" ? v : typeof v === "number" && isFinite(v) ? String(v) : (def || ""); }
 function num(v) { var n = parseFloat(v); return isFinite(n) ? n : 0; }
 function numONull(v) { var n = parseFloat(v); return isFinite(n) && n > 0 ? n : null; }
 function idSicuro(v) { var s = String(v || "").replace(/[^A-Za-z0-9_-]/g, ""); return s || uid(); }
@@ -90,7 +90,7 @@ function normalizza(p, conBozza) {
       colore: tra(s.colore, ["green", "amber", "red", "red-day"], null),
       settimana: s.settimana ? Math.min(8, Math.max(1, Math.round(num(s.settimana)))) : null,
       durezza: Math.min(10, Math.max(0, Math.round(num(s.durezza)))), nota: testo(s.nota),
-      durata: Math.max(0, Math.round(num(s.durata))) || null,
+      durata: Math.min(300, Math.max(0, Math.round(num(s.durata)))) || null,
       record: (Array.isArray(s.record) ? s.record : []).map(function (r) { return testo(r); }),
       esercizi: s.esercizi.filter(function (e) { return eOggetto(e) && Array.isArray(e.serie); }).map(function (e) {
         return { nome: testo(e.nome), unita: tra(e.unita, UNITA, "kg"),
@@ -250,11 +250,11 @@ function attivaProgramma() {
 function seduteRecenti() { return D.sedute.slice().sort(ordinaSedute); }
 
 // l'ultima volta che si è fatto un esercizio; "primaDi" limita alle sedute fino a quella data
-function ultimaVolta(nome, escludiId, primaDi) {
+function ultimaVolta(nome, escludiId, primaDi, saltaGialle) {
   var k = chiaveNome(nome), lista = seduteRecenti();
   for (var i = 0; i < lista.length; i++) {
     var s = lista[i];
-    if (s.id === escludiId || (primaDi && s.data > primaDi)) continue;
+    if (s.id === escludiId || (primaDi && s.data > primaDi) || (saltaGialle && s.colore === "amber")) continue;
     for (var j = 0; j < s.esercizi.length; j++) {
       if (chiaveNome(s.esercizi[j].nome) === k && s.esercizi[j].serie.length) return { data: s.data, ex: s.esercizi[j] };
     }
@@ -411,7 +411,7 @@ function vistaOggi() {
 
 // promemoria: dopo almeno 3 allenamenti, se sono passati 14 giorni dall'ultimo backup
 function serveBackup() {
-  if (D.sedute.length < 3) return false;
+  if (D.sedute.filter(function (s) { return s.esercizi.length; }).length < 3) return false;
   var ora = Date.now();
   if (D.backupRimandato && ora < D.backupRimandato) return false;
   return !D.ultimoBackup || ora - D.ultimoBackup > 14 * 86400000;
@@ -523,7 +523,9 @@ function vistaAllena() {
   if (!b.esercizi.length) h += '<div class="empty">Nessun esercizio. Aggiungine uno qui sotto.</div>';
   b.esercizi.forEach(function (ex, i) {
     var prec = ultimaVolta(ex.nome, b.modificaId, b.data);
-    var sg = b.modificaId ? null : suggerimento(ex, prec, b);
+    // nel programma il suggerimento parte dall'ultima seduta NON gialla (quella col carico pieno)
+    var base = b.programma ? ultimaVolta(ex.nome, b.modificaId, b.data, true) : prec;
+    var sg = b.modificaId ? null : suggerimento(ex, base, b);
     h += '<div class="ex"><div class="exhead"><div><h3>' + esc(ex.nome) + '</h3>'
       + (ex.obiettivo ? '<div class="last">' + esc(ex.obiettivo) + '</div>' : '')
       + (prec ? '<div class="last">ultima volta (' + dataBreve(prec.data) + '): ' + esc(testoSerie(prec.ex)) + '</div>' : '')
@@ -608,14 +610,15 @@ function suggerimento(ex, prec, b) {
   var alTop = serie.filter(function (x) { return x.kg === kg; });
   var prog = !!b.programma;
 
+  if (prog && b.colore === "red") return null; // giorno rosso: niente pesi
   if (prog && b.colore === "amber") {
     var giu = mezzoKg(kg * 0.8);
     return { kg: giu, testo: "Giornata gialla: carico −20%, circa " + giu + " kg." };
   }
   if (prog && (b.settimana === 4 || b.settimana === 8)) return { kg: kg, testo: "Settimana di scarico: resta a " + kg + " kg." };
   if (alTop.every(function (x) { return x.rip >= r.max; })) {
-    var passo = prog ? 1 : (kg < 20 ? 1 : 2.5), su = mezzoKg(kg + passo);
-    return { kg: su, testo: "Ultima volta hai fatto tutte le ripetizioni: prova " + su + " kg (+" + passo + ")." };
+    var passo = prog ? 1 : (kg < 20 ? 1 : 2.5), su = mezzoKg(kg + passo), diff = Math.round((su - kg) * 100) / 100;
+    return { kg: su, testo: "Ultima volta hai fatto tutte le ripetizioni: prova " + su + " kg (+" + diff + ")." };
   }
   if (alTop.some(function (x) { return x.rip < r.min; })) return { kg: kg, testo: "Qualche serie sotto le " + r.min + " ripetizioni: resta a " + kg + " kg." };
   return { kg: kg, testo: "Stesso carico (" + kg + " kg): prova a fare qualche ripetizione in più." };
@@ -697,13 +700,19 @@ function migliore(ex) {
   return { v: rip, tipo: ex.unita === "sec" ? "sec" : ex.unita === "min" ? "min" : "rip", suf: ex.unita === "sec" ? " s" : ex.unita === "min" ? " min" : " rip." };
 }
 // record = meglio di tutte le volte precedenti (la prima volta non conta come record)
+// a viene prima di b? (per data; a parità di data, chi è stato salvato prima)
+function precede(a, b) { return a.data < b.data || (a.data === b.data && (a.creata || 0) < (b.creata || 0)); }
+// ricalcola i trofei di tutti gli allenamenti (dopo una modifica o un'eliminazione)
+function ricalcolaRecord() {
+  D.sedute.forEach(function (s) { s.record = calcolaRecord(s).map(function (r) { return r.nome; }); });
+}
 function calcolaRecord(s) {
   var out = [];
   s.esercizi.forEach(function (ex) {
     var ora = migliore(ex), prima = null, k = chiaveNome(ex.nome);
     if (!ora.v) return;
     D.sedute.forEach(function (altra) {
-      if (altra.id === s.id) return;
+      if (altra.id === s.id || !precede(altra, s)) return;
       altra.esercizi.forEach(function (e) {
         if (chiaveNome(e.nome) !== k) return;
         var m = migliore(e);
@@ -1137,10 +1146,10 @@ var AZIONI = {
       if (min >= 1 && min <= 300) s.durata = min;
     }
     var nuoviRecord = calcolaRecord(s);
-    s.record = nuoviRecord.map(function (r) { return r.nome; });
     var esiste = D.sedute.some(function (x) { return x.id === s.id; });
     if (esiste) D.sedute = D.sedute.map(function (x) { return x.id === s.id ? s : x; });
     else D.sedute.push(s); // anche se l'originale era stato eliminato nel frattempo
+    ricalcolaRecord();
     if (D.programma.attivo && b.programma && !D.programma.inizio) D.programma.inizio = s.data;
     D.bozza = null;
     salva();
@@ -1181,6 +1190,7 @@ var AZIONI = {
     if (!confirm("Eliminare questo allenamento?")) return;
     var id = el.getAttribute("data-id");
     D.sedute = D.sedute.filter(function (s) { return s.id !== id; });
+    ricalcolaRecord();
     salva(); vai("storico");
   },
 

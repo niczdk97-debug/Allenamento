@@ -193,3 +193,4 @@ body.con-timer .toast { bottom: calc(150px + env(safe-area-inset-bottom)); }
 
 /* testo più grande (Altro → Aspetto) */
 body.grande .wrap, body.grande nav, body.grande #timer, body.grande .toast, body.grande #ospite { zoom: 1.2; }
+svg.chart .pt.gialla { fill: var(--amber); }

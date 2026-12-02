@@ -15,7 +15,7 @@
    1. DATI E SALVATAGGIO
    ========================================================= */
 var CHIAVE = "allenamento-dati-v1";
-var VERSIONE_APP = "1.2.1";
+var VERSIONE_APP = "1.3";
 
 function datiVuoti() {
   return {
@@ -34,18 +34,43 @@ function datiVuoti() {
 
 var D = datiVuoti();
 
+var caricamentoFallito = false; // se i dati salvati non si leggono, l'app NON li sovrascrive
+var salvataggioFallito = false;
+
 function carica() {
+  var raw = null;
+  try { raw = localStorage.getItem(CHIAVE); }
+  catch (e) { return; } // memoria non disponibile: si lavora senza salvare
+  if (!raw) return;
   try {
-    var raw = localStorage.getItem(CHIAVE);
-    if (raw) D = normalizza(JSON.parse(raw), true);
-  } catch (e) { /* memoria non disponibile: si lavora senza salvare */ }
+    D = normalizza(JSON.parse(raw), true);
+    caricamentoFallito = false;
+  } catch (e) {
+    caricamentoFallito = true;
+    D = datiVuoti();
+    try { localStorage.setItem(CHIAVE + "-copia-illeggibile-" + Date.now(), raw); } catch (e2) { /* niente spazio */ }
+  }
 }
 
 function salva() {
-  if (stato.ospite) return; // guardando i dati di un'altra persona non si salva mai nulla
-  try { localStorage.setItem(CHIAVE, JSON.stringify(D)); }
-  catch (e) { avviso("Attenzione: non riesco a salvare sul telefono."); }
+  if (stato.ospite) return;        // guardando i dati di un'altra persona non si salva mai nulla
+  if (caricamentoFallito) return;  // dati vecchi illeggibili: prima si ripristina un backup
+  try {
+    D.salvatoIl = Date.now();
+    localStorage.setItem(CHIAVE, JSON.stringify(D));
+    salvataggioFallito = false;
+  } catch (e) {
+    salvataggioFallito = true;
+    avviso("Attenzione: non riesco a salvare sul telefono.");
+  }
 }
+
+// app aperta due volte (app installata + Chrome): se l'altra finestra salva, questa si aggiorna
+window.addEventListener("storage", function (e) {
+  if (e.key !== CHIAVE || stato.ospite) return;
+  carica();
+  disegna();
+});
 
 /*
   Rende sicuri dati vecchi o importati da un backup.
@@ -97,6 +122,12 @@ function normalizza(p, conBozza) {
           serie: e.serie.filter(eOggetto).map(function (x) { return { kg: num(x.kg), rip: num(x.rip) }; }) };
       })
     };
+  });
+
+  // id doppi (da file modificati a mano): si rendono unici, così eliminare o modificare tocca un solo elemento
+  [d.schede, d.sedute].forEach(function (lista) {
+    var visti = {};
+    lista.forEach(function (x) { while (visti[x.id]) x.id = uid(); visti[x.id] = 1; });
   });
 
   if (eOggetto(p.programma)) {
@@ -187,6 +218,16 @@ function mmss(sec) { return Math.floor(sec / 60) + ":" + due(sec % 60); }
 var COLORE_NOME = { green: "Verde", amber: "Gialla", red: "Rossa" };
 var COLORE_CLASSE = { green: "p-green", amber: "p-amber", red: "p-red" };
 
+function contaAllenamenti() { return D.sedute.filter(function (s) { return s.colore !== "red-day"; }).length; }
+function allenamentiSettimana() { // da lunedì a domenica di questa settimana
+  var lun = inizioSettimana(oggi()), d = dataDa(lun); d.setDate(d.getDate() + 7);
+  var fine = isoDi(d);
+  return D.sedute.filter(function (s) { return s.data >= lun && s.data < fine && s.colore !== "red-day"; }).length;
+}
+function settimanaAutomatica() {
+  if (!D.programma.inizio) return 1;
+  return Math.max(1, Math.min(8, Math.floor(giorniTra(D.programma.inizio, oggi()) / 7) + 1));
+}
 function settimanaCorrente() {
   var P = D.programma;
   if (P.settimanaManuale) return P.settimanaManuale;
@@ -347,11 +388,25 @@ function vistaOggi() {
     var lunO = inizioSettimana(oggi());
     app.innerHTML = '<div class="card"><h3>Stai guardando i dati di ' + esc(stato.ospite.nome) + '</h3>'
       + '<p class="sub" style="margin:6px 0 12px">Puoi vedere Storico, calendario e Progressi. Non puoi modificare nulla, e i tuoi dati restano intatti.</p>'
-      + '<div class="kv"><span>Allenamenti questa settimana</span><span>' + D.sedute.filter(function (s) { return s.data >= lunO && s.colore !== "red-day"; }).length + '</span></div>'
-      + '<div class="kv"><span>Allenamenti in totale</span><span>' + D.sedute.length + '</span></div>'
+      + '<div class="kv"><span>Allenamenti questa settimana</span><span>' + allenamentiSettimana() + '</span></div>'
+      + '<div class="kv"><span>Allenamenti in totale</span><span>' + contaAllenamenti() + '</span></div>'
       + (D.programma.attivo ? '<div class="kv"><span>Programma 8 settimane</span><span>settimana ' + settimanaCorrente() + '</span></div>' : '')
       + '<div class="mt"></div><button class="btn" data-go="storico">Vedi lo storico</button></div>';
     return;
+  }
+
+  if (caricamentoFallito) {
+    app.innerHTML = '<div class="card" style="border-color:var(--red)"><h3>⚠️ Non riesco a leggere i dati salvati</h3>'
+      + '<p class="sub" style="margin:6px 0 12px">I tuoi dati non sono stati cancellati: ne ho tenuto una copia. '
+      + 'Per continuare ripristina il tuo ultimo backup. Se non ce l\'hai, scrivi a chi ti ha installato l\'app prima di fare altro.</p>'
+      + '<button class="btn" data-act="importa">Ripristina da un backup</button>'
+      + '<input type="file" id="file-backup" accept="application/json,.json" hidden>'
+      + '<button class="btn danger" data-act="ricomincia-comunque">Ricomincia da zero</button></div>';
+    return;
+  }
+  if (salvataggioFallito) {
+    h += '<div class="card" style="border-color:var(--red)"><h3>⚠️ L\'ultimo salvataggio non è riuscito</h3>'
+      + '<p class="sub" style="margin-top:6px">Il telefono potrebbe essere pieno. Salva subito un backup da "Altro".</p></div>';
   }
 
   if (!D.avviato) {
@@ -396,10 +451,10 @@ function vistaOggi() {
 
   // riepilogo
   var lun = inizioSettimana(oggi());
-  var sett = D.sedute.filter(function (s) { return s.data >= lun && s.colore !== "red-day"; }).length;
+  var sett = allenamentiSettimana();
   h += '<h2>Riepilogo</h2><div class="card tight">'
     + '<div class="kv"><span>Allenamenti questa settimana</span><span>' + sett + '</span></div>'
-    + '<div class="kv"><span>Allenamenti in totale</span><span>' + D.sedute.length + '</span></div>';
+    + '<div class="kv"><span>Allenamenti in totale</span><span>' + contaAllenamenti() + '</span></div>';
   var ultime = D.sedute.slice().sort(ordinaSedute).slice(0, 3);
   ultime.forEach(function (s) {
     h += '<button class="item" data-act="apri-seduta" data-id="' + s.id + '"><span>' + esc(s.nome) + '</span><span class="r chev">' + dataBreve(s.data) + '</span></button>';
@@ -426,7 +481,7 @@ function bloccoProgramma() {
   } else {
     h += '<div class="card"><div class="exhead"><div><h3>Giornata <span class="pill ' + COLORE_CLASSE[col] + '">' + COLORE_NOME[col] + '</span></h3>'
       + '<div class="last">dolore ' + c.dolore + ' · energia ' + c.energia + ' · sonno ' + c.sonno + '</div></div>'
-      + '<button class="btn ghost sm" data-go="checkin">Rifai</button></div>'
+      + '<button class="btn ghost sm" data-go="checkin">Rifai check-in</button></div>'
       + '<div class="note">' + consiglioColore(col) + '</div></div>';
   }
   h += '<div class="card"><h3>Settimana ' + w + '</h3><p class="sub" style="margin-top:6px">' + esc(PROGRAMMA.settimane[w]) + '</p></div>';
@@ -521,18 +576,21 @@ function vistaAllena() {
 
   h += '<div class="card">';
   if (!b.esercizi.length) h += '<div class="empty">Nessun esercizio. Aggiungine uno qui sotto.</div>';
+  else if (!b.modificaId) h += '<p class="sub">Il peso in grigio vale come già scritto: se va bene, scrivi solo le ripetizioni.</p>';
   b.esercizi.forEach(function (ex, i) {
     var prec = ultimaVolta(ex.nome, b.modificaId, b.data);
     // nel programma il suggerimento parte dall'ultima seduta NON gialla (quella col carico pieno)
     var base = b.programma ? ultimaVolta(ex.nome, b.modificaId, b.data, true) : prec;
-    var sg = b.modificaId ? null : suggerimento(ex, base, b);
+    var sg = b.modificaId ? null : suggerimento(ex, base, b, i);
     h += '<div class="ex"><div class="exhead"><div><h3>' + esc(ex.nome) + '</h3>'
       + (ex.obiettivo ? '<div class="last">' + esc(ex.obiettivo) + '</div>' : '')
       + (prec ? '<div class="last">ultima volta (' + dataBreve(prec.data) + '): ' + esc(testoSerie(prec.ex)) + '</div>' : '')
       + (sg ? '<div class="sugg">💡 ' + esc(sg.testo) + '</div>' : '')
       + '</div><button class="x" data-act="togli-esercizio" data-i="' + i + '" aria-label="Togli esercizio">×</button></div>';
+    ex.kgGrigio = [];
     ex.serie.forEach(function (s, k) {
       var pr = prec && prec.ex.serie[k];
+      ex.kgGrigio[k] = b.modificaId ? null : ((sg && sg.kg) || (pr && pr.kg) || null);
       h += '<div class="setline"><span class="n">' + (k + 1) + '</span>' + campiSerie(ex.unita, i, k, s, pr, sg && sg.kg) + '</div>';
     });
     var rec = ex.recupero || recuperoConosciuto(ex.nome);
@@ -600,7 +658,7 @@ function ripConosciute(nome) {
 }
 function mezzoKg(x) { return Math.round(x * 2) / 2; }
 
-function suggerimento(ex, prec, b) {
+function suggerimento(ex, prec, b, indice) {
   if (ex.unita !== "kg" || !prec) return null;
   var r = rangeRip(ex.rip || ripConosciute(ex.nome));
   if (!r) return null;
@@ -616,6 +674,10 @@ function suggerimento(ex, prec, b) {
     return { kg: giu, testo: "Giornata gialla: carico −20%, circa " + giu + " kg." };
   }
   if (prog && (b.settimana === 4 || b.settimana === 8)) return { kg: kg, testo: "Settimana di scarico: resta a " + kg + " kg." };
+  if (prog && (b.settimana === 2 || b.settimana === 3 || b.settimana === 6))
+    return { kg: kg, testo: "Settimana " + b.settimana + ": carichi fermi a " + kg + " kg, prova a fare più ripetizioni." };
+  if (prog && b.settimana === 5 && indice < 3)
+    return { kg: mezzoKg(kg + 1), testo: "Settimana 5: si aumenta il carico. Prova " + mezzoKg(kg + 1) + " kg (+1) e torna in basso nelle ripetizioni." };
   if (alTop.every(function (x) { return x.rip >= r.max; })) {
     var passo = prog ? 1 : (kg < 20 ? 1 : 2.5), su = mezzoKg(kg + passo), diff = Math.round((su - kg) * 100) / 100;
     return { kg: su, testo: "Ultima volta hai fatto tutte le ripetizioni: prova " + su + " kg (+" + diff + ")." };
@@ -719,7 +781,11 @@ function calcolaRecord(s) {
         if (m.tipo === ora.tipo && (prima === null || m.v > prima)) prima = m.v;
       });
     });
-    if (prima !== null && ora.v > prima) out.push({ nome: ex.nome, ora: ora.v, prima: prima, suf: ora.suf });
+    if (prima !== null && ora.v > prima) {
+      var gia = out.filter(function (r) { return chiaveNome(r.nome) === k; })[0];
+      if (!gia) out.push({ nome: ex.nome, ora: ora.v, prima: prima, suf: ora.suf });
+      else if (ora.v > gia.ora) gia.ora = ora.v;
+    }
   });
   return out;
 }
@@ -794,7 +860,7 @@ function serieStorica(nome) {
         volume += (x.kg || 0) * (x.rip || 0);
         if (!top || (x.kg || 0) > (top.kg || 0) || ((x.kg || 0) === (top.kg || 0) && (x.rip || 0) > (top.rip || 0))) top = x;
       });
-      out.push({ data: s.data, id: s.id, top: top, volume: volume, unita: ex.unita, serie: ex.serie.length });
+      out.push({ data: s.data, id: s.id, top: top, volume: volume, unita: ex.unita, serie: ex.serie.length, gialla: s.colore === "amber" });
     });
   });
   return out;
@@ -867,7 +933,7 @@ function linea(punti, suffisso) {
   var s = '<svg class="chart" viewBox="0 0 ' + W + ' ' + (H + 18) + '" role="img" aria-label="Andamento">';
   s += '<line class="ax" x1="0" y1="' + H + '" x2="' + W + '" y2="' + H + '"/>';
   s += '<polyline class="ln" points="' + punti.map(function (p, i) { return X(i) + "," + Y(p.v); }).join(" ") + '"/>';
-  punti.forEach(function (p, i) { s += '<circle class="pt" cx="' + X(i) + '" cy="' + Y(p.v) + '" r="3.5"/>'; });
+  punti.forEach(function (p, i) { s += '<circle class="pt' + (p.gialla ? ' gialla' : '') + '" cx="' + X(i) + '" cy="' + Y(p.v) + '" r="' + (p.gialla ? 5 : 3.5) + '"/>'; });
   var ultimo = punti.length - 1;
   s += '<text x="' + X(0) + '" y="' + (H + 14) + '" text-anchor="start">' + dataBreve(punti[0].data) + '</text>';
   if (ultimo > 0) s += '<text x="' + X(ultimo) + '" y="' + (H + 14) + '" text-anchor="end">' + dataBreve(punti[ultimo].data) + '</text>';
@@ -883,10 +949,12 @@ function vistaEsercizio() {
   var conPeso = st.some(function (x) { return x.top.kg; });
   var unita = st[st.length - 1].unita;
   var suf = conPeso ? " kg" : unita === "sec" ? " s" : unita === "min" ? " min" : " rip";
-  var punti = st.map(function (x) { return { data: x.data, v: conPeso ? (x.top.kg || 0) : (x.top.rip || 0) }; });
+  var punti = st.map(function (x) { return { data: x.data, v: conPeso ? (x.top.kg || 0) : (x.top.rip || 0), gialla: x.gialla }; });
 
   var h = '<div class="card"><h3>' + (conPeso ? "Peso migliore" : unita === "sec" || unita === "min" ? "Durata migliore" : "Ripetizioni migliori") + '</h3>'
-    + '<p class="sub">per ogni allenamento</p>' + linea(punti, suf) + '</div>';
+    + '<p class="sub">per ogni allenamento</p>' + linea(punti, suf)
+    + (punti.some(function (x) { return x.gialla; }) ? '<p class="sub"><span style="color:var(--amber)">●</span> pallino giallo = giornata gialla, carico ridotto apposta.</p>' : '')
+    + '</div>';
 
   var primo = punti[0].v, ultimo = punti[punti.length - 1].v, diff = Math.round((ultimo - primo) * 10) / 10;
   var record = Math.max.apply(null, punti.map(function (p) { return p.v; }));
@@ -1020,7 +1088,7 @@ function vistaAltro() {
 
   h += '<div class="card"><h3>Programma 8 settimane</h3>';
   if (P.attivo) {
-    var opz = '<option value="0">Automatica (ora ' + settimanaCorrente() + ')</option>';
+    var opz = '<option value="0">Automatica (ora ' + settimanaAutomatica() + ')</option>';
     for (var i = 1; i <= 8; i++) opz += '<option value="' + i + '"' + (P.settimanaManuale === i ? " selected" : "") + '>Settimana ' + i + '</option>';
     h += '<p class="sub" style="margin:6px 0 4px">Attivo. Le sedute A, B, C, D sono nelle schede.</p>'
       + '<label class="lab">Data di inizio</label><input type="date" id="prog-inizio" value="' + esc(P.inizio || oggi()) + '">'
@@ -1050,7 +1118,7 @@ function vistaAltro() {
     + '<button class="btn ghost" data-act="ospite-apri">Apri un backup da guardare</button>'
     + '<input type="file" id="file-ospite" accept="application/json,.json" hidden></div>';
 
-  h += '<div class="card tight"><div class="kv"><span>Allenamenti salvati</span><span>' + D.sedute.length + '</span></div>'
+  h += '<div class="card tight"><div class="kv"><span>Allenamenti salvati</span><span>' + contaAllenamenti() + '</span></div>'
     + '<div class="kv"><span>Schede</span><span>' + D.schede.length + '</span></div>'
     + '<div class="kv"><span>Versione app</span><span>' + VERSIONE_APP + '</span></div></div>';
 
@@ -1096,8 +1164,11 @@ var AZIONI = {
   },
 
   "inizia-scheda": function (el) {
+    var sch = trovaScheda(el.getAttribute("data-id"));
+    if (!sch) return;
+    if (!okGiornoRosso(sch)) return;
     if (D.bozza && !confirm("C'è già un allenamento in corso. Vuoi scartarlo e iniziarne un altro?")) return;
-    D.bozza = nuovaBozza(trovaScheda(el.getAttribute("data-id")));
+    D.bozza = nuovaBozza(sch);
     salva(); vai("allena");
   },
   "inizia-vuoto": function () {
@@ -1130,10 +1201,13 @@ var AZIONI = {
   },
   "salva-allenamento": function () {
     var b = D.bozza, esercizi = [];
+    if (b.data && !RE_DATA.test(b.data)) { avviso("La data non è valida: controllala in alto."); window.scrollTo(0, 0); return; }
     b.esercizi.forEach(function (ex) {
       var serie = [];
-      ex.serie.forEach(function (x) {
+      ex.serie.forEach(function (x, k) {
         var kg = numero(x.kg), rip = numero(x.rip);
+        // peso lasciato in grigio ma ripetizioni scritte: vale il peso in grigio
+        if (kg === null && rip !== null && ex.unita === "kg" && ex.kgGrigio && ex.kgGrigio[k]) kg = numero(ex.kgGrigio[k]);
         if (kg !== null || rip !== null) serie.push({ kg: kg || 0, rip: rip || 0 });
       });
       if (serie.length) esercizi.push({ nome: ex.nome.trim(), unita: ex.unita, serie: serie });
@@ -1167,8 +1241,10 @@ var AZIONI = {
   "rifai-seduta": function (el) {
     if (D.bozza && !confirm("C'è già un allenamento in corso. Vuoi scartarlo?")) return;
     var s = trovaSeduta(el.getAttribute("data-id"));
+    if (!s) { vai("storico"); return; }
     // se viene da una scheda che esiste ancora, si riparte dalla scheda (programma incluso)
     var sch = s.schedaId && trovaScheda(s.schedaId);
+    if (sch && !okGiornoRosso(sch)) return;
     if (sch) { D.bozza = nuovaBozza(sch); salva(); vai("allena"); return; }
     var b = nuovaBozza(null);
     b.nome = s.nome;
@@ -1179,10 +1255,12 @@ var AZIONI = {
   },
   "modifica-seduta": function (el) {
     if (D.bozza && !confirm("C'è già un allenamento in corso. Vuoi scartarlo?")) return;
-    var s = copia(trovaSeduta(el.getAttribute("data-id")));
+    var orig = trovaSeduta(el.getAttribute("data-id"));
+    if (!orig) { vai("storico"); return; }
+    var s = copia(orig);
     s.modificaId = s.id;
     s.esercizi = s.esercizi.map(function (ex) {
-      return { nome: ex.nome, unita: ex.unita, obiettivo: "", nota: "", fig: null, serie: ex.serie.map(function (x) { return { kg: x.kg ? String(x.kg) : "", rip: x.rip ? String(x.rip) : "" }; }) };
+      return { nome: ex.nome, unita: ex.unita, obiettivo: "", nota: "", fig: null, serie: ex.serie.map(function (x) { return { kg: x.kg ? String(x.kg) : "", rip: String(x.rip || 0) }; }) };
     });
     D.bozza = s; salva(); vai("allena");
   },
@@ -1247,6 +1325,7 @@ var AZIONI = {
   "apri-misure": function () { vai("misure"); },
   "misura-salva": function () {
     var data = document.getElementById("m-data").value || oggi(), nuova = { data: data }, qualcosa = false;
+    if (!RE_DATA.test(data)) { avviso("La data non è valida."); return; }
     CAMPI_MISURE.forEach(function (c) {
       var v = numero(document.getElementById("m-" + c.k).value);
       if (v !== null && v > 0) { nuova[c.k] = v; qualcosa = true; }
@@ -1288,10 +1367,14 @@ var AZIONI = {
   "backup-dopo": function () { D.backupRimandato = Date.now() + 3 * 86400000; salva(); disegna(); },
   "testo-grande": function () { D.impostazioni.testoGrande = !D.impostazioni.testoGrande; salva(); disegna(); },
   "importa": function () { document.getElementById("file-backup").click(); },
+  "ricomincia-comunque": function () {
+    if (!confirm("Ricominciare da zero? I vecchi dati restano solo nella copia di sicurezza interna.")) return;
+    caricamentoFallito = false; D = datiVuoti(); salva(); vai("oggi");
+  },
   "reset": function () {
     if (!confirm("Cancellare davvero tutti i dati su questo telefono?")) return;
     if (!confirm("Sicuro? Non si potrà recuperare nulla se non hai un backup.")) return;
-    D = datiVuoti(); salva(); vai("oggi");
+    caricamentoFallito = false; D = datiVuoti(); salva(); vai("oggi");
   }
 };
 
@@ -1360,13 +1443,21 @@ function apriOspite(file) {
 // cosa si può toccare in sola lettura
 var PERMESSI_OSPITE = ["apri-seduta", "apri-esercizio", "apri-misure", "storico-modo", "cal-mese", "cal-giorno", "ospite-esci", "timer-stop"];
 
+// nel programma, nei giorni rossi la regola è "niente pesi": si chiede conferma
+function okGiornoRosso(scheda) {
+  if (!D.programma.attivo || !scheda || !scheda.programma || scheda.programma === "D") return true;
+  if (coloreDi(checkinDiOggi()) !== "red") return true;
+  return confirm("Oggi è una giornata rossa: la regola è niente pesi. Vuoi iniziare lo stesso?");
+}
+
 function sposta(arr, i, dir) {
   var j = i + dir; if (j < 0 || j >= arr.length) return;
   var t = arr[i]; arr[i] = arr[j]; arr[j] = t;
 }
 
 function esporta() {
-  var testo = JSON.stringify(D, null, 1);
+  var dati = copia(D); dati.ultimoBackup = Date.now(); dati.backupRimandato = 0;
+  var testo = JSON.stringify(dati, null, 1);
   var nome = "allenamento-backup-" + oggi() + ".json";
   var blob = new Blob([testo], { type: "application/json" });
   // sui telefoni Android prova prima la condivisione (WhatsApp, Drive, email...)
@@ -1384,7 +1475,7 @@ function scarica(blob, nome) {
   a.href = URL.createObjectURL(blob); a.download = nome;
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(function () { URL.revokeObjectURL(a.href); }, 2000);
-  avviso("Backup salvato nei Download.");
+  avviso("Backup salvato nei Download: mandalo su WhatsApp o Drive.");
   backupFatto();
 }
 function backupFatto() {
@@ -1402,6 +1493,8 @@ function importa(file) {
       if (!nuovi.sedute.length && !nuovi.schede.length && !nuovi.misure.length) throw new Error("vuoto");
       var scartate = p.sedute.length - nuovi.sedute.length;
       if (!confirm("Il backup contiene " + nuovi.sedute.length + " allenamenti" + (scartate > 0 ? " (" + scartate + " illeggibili verranno saltati)" : "") + ". Sostituire i dati attuali?")) return;
+      if (D.bozza && !caricamentoFallito) nuovi.bozza = D.bozza; // l'allenamento in corso non si perde
+      caricamentoFallito = false;
       D = nuovi; D.avviato = true; salva(); avviso("Backup ripristinato."); vai("oggi");
     } catch (e) { avviso("Questo file non è un backup valido."); }
   };
@@ -1458,7 +1551,7 @@ document.addEventListener("input", function (ev) {
 
 document.addEventListener("change", function (ev) {
   var el = ev.target;
-  if (el.id === "prog-inizio" && el.value) { D.programma.inizio = el.value; salva(); disegna(); }
+  if (el.id === "prog-inizio" && RE_DATA.test(el.value)) { D.programma.inizio = el.value; salva(); disegna(); }
   if (el.id === "prog-settimana") { D.programma.settimanaManuale = +el.value; salva(); disegna(); }
   if (el.id === "file-backup" && el.files[0]) { importa(el.files[0]); el.value = ""; }
   if (el.id === "file-ospite" && el.files[0]) { apriOspite(el.files[0]); el.value = ""; }
@@ -1481,5 +1574,14 @@ if (navigator.storage && navigator.storage.persist) navigator.storage.persist().
 
 // funzionamento offline
 if ("serviceWorker" in navigator && location.protocol.indexOf("http") === 0) {
-  navigator.serviceWorker.register("sw.js").catch(function () {});
+  var cera = !!navigator.serviceWorker.controller, ricaricata = false;
+  // all'apertura e ogni volta che l'app torna in primo piano, controlla se c'è una versione nuova
+  navigator.serviceWorker.register("sw.js").then(function (reg) {
+    reg.update().catch(function () {});
+    setTimeout(function () { reg.update().catch(function () {}); }, 5000); // secondo controllo, se la rete era lenta
+    document.addEventListener("visibilitychange", function () { if (!document.hidden) reg.update().catch(function () {}); });
+  }).catch(function () {});
+  navigator.serviceWorker.addEventListener("controllerchange", function () {
+    if (cera && !ricaricata) { ricaricata = true; location.reload(); } // versione nuova installata
+  });
 }

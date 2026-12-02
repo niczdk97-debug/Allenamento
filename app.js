@@ -1,0 +1,963 @@
+/*
+  ALLENAMENTO - logica dell'app
+  ------------------------------------------------------------
+  Come è organizzato questo file:
+   1. Dati e salvataggio      (tutto sta nel telefono, in localStorage)
+   2. Funzioni di supporto     (date, testo, numeri)
+   3. Programma 8 settimane    (check-in, semaforo, settimana corrente)
+   4. Schermate                (una funzione "vista..." per ogni schermata)
+   5. Azioni                   (cosa succede quando tocchi un pulsante)
+  Per aggiungere una schermata: scrivi una funzione vistaNome() e aggiungila in VISTE.
+*/
+"use strict";
+
+/* =========================================================
+   1. DATI E SALVATAGGIO
+   ========================================================= */
+var CHIAVE = "allenamento-dati-v1";
+var VERSIONE_APP = "1.0";
+
+function datiVuoti() {
+  return {
+    versione: 1,
+    avviato: false,          // false finché non si sceglie come usare l'app la prima volta
+    schede: [],              // modelli di allenamento: { id, nome, nota, programma, esercizi: [...] }
+    sedute: [],              // allenamenti fatti: { id, data, nome, schedaId, programma, colore, settimana, durezza, nota, esercizi: [{ nome, unita, serie: [{kg, rip}] }] }
+    programma: { attivo: false, inizio: null, settimanaManuale: 0, checkin: [] },
+    bozza: null              // allenamento in corso, salvato a ogni tocco per non perderlo
+  };
+}
+
+var D = datiVuoti();
+
+function carica() {
+  try {
+    var raw = localStorage.getItem(CHIAVE);
+    if (raw) D = normalizza(JSON.parse(raw));
+  } catch (e) { /* memoria non disponibile: si lavora senza salvare */ }
+}
+
+function salva() {
+  try { localStorage.setItem(CHIAVE, JSON.stringify(D)); }
+  catch (e) { avviso("Attenzione: non riesco a salvare sul telefono."); }
+}
+
+// Rende sicuri dati vecchi o importati da un backup
+function normalizza(p) {
+  var d = datiVuoti();
+  if (!p || typeof p !== "object") return d;
+  d.avviato = !!p.avviato;
+  d.schede = Array.isArray(p.schede) ? p.schede : [];
+  d.sedute = Array.isArray(p.sedute) ? p.sedute : [];
+  if (p.programma && typeof p.programma === "object") {
+    d.programma.attivo = !!p.programma.attivo;
+    d.programma.inizio = p.programma.inizio || null;
+    d.programma.settimanaManuale = +p.programma.settimanaManuale || 0;
+    d.programma.checkin = Array.isArray(p.programma.checkin) ? p.programma.checkin : [];
+  }
+  d.bozza = p.bozza && Array.isArray(p.bozza.esercizi) ? p.bozza : null;
+  return d;
+}
+
+/* =========================================================
+   2. FUNZIONI DI SUPPORTO
+   ========================================================= */
+function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+function due(n) { return (n < 10 ? "0" : "") + n; }
+function isoDi(d) { return d.getFullYear() + "-" + due(d.getMonth() + 1) + "-" + due(d.getDate()); }
+function oggi() { return isoDi(new Date()); }
+function dataDa(iso) { return new Date(iso + "T12:00:00"); }
+function giorniTra(a, b) { return Math.round((dataDa(b) - dataDa(a)) / 86400000); }
+
+var MESI = ["gen", "feb", "mar", "apr", "mag", "giu", "lug", "ago", "set", "ott", "nov", "dic"];
+var MESI_LUNGHI = ["Gennaio", "Febbraio", "Marzo", "Aprile", "Maggio", "Giugno", "Luglio", "Agosto", "Settembre", "Ottobre", "Novembre", "Dicembre"];
+var GIORNI = ["dom", "lun", "mar", "mer", "gio", "ven", "sab"];
+
+function dataBreve(iso) {
+  if (!iso) return "—";
+  var d = dataDa(iso);
+  return d.getDate() + " " + MESI[d.getMonth()];
+}
+function dataLunga(iso) {
+  var d = dataDa(iso);
+  return GIORNI[d.getDay()] + " " + d.getDate() + " " + MESI[d.getMonth()] + " " + d.getFullYear();
+}
+function inizioSettimana(iso) { // lunedì della settimana
+  var d = dataDa(iso), g = (d.getDay() + 6) % 7;
+  d.setDate(d.getDate() - g);
+  return isoDi(d);
+}
+
+function esc(s) {
+  return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+// accetta "12,5" e "12.5"
+function numero(v) {
+  if (v === "" || v == null) return null;
+  var n = parseFloat(String(v).replace(",", "."));
+  return isNaN(n) ? null : n;
+}
+function chiaveNome(nome) { return String(nome || "").trim().toLowerCase(); }
+function copia(o) { return JSON.parse(JSON.stringify(o)); }
+
+var ETICHETTA_UNITA = { kg: "peso", corpo: "corpo libero", sec: "secondi", min: "minuti" };
+
+/* =========================================================
+   3. PROGRAMMA 8 SETTIMANE
+   ========================================================= */
+var COLORE_NOME = { green: "Verde", amber: "Gialla", red: "Rossa" };
+var COLORE_CLASSE = { green: "p-green", amber: "p-amber", red: "p-red" };
+
+function settimanaCorrente() {
+  var P = D.programma;
+  if (P.settimanaManuale) return P.settimanaManuale;
+  if (!P.inizio) return 1;
+  var w = Math.floor(giorniTra(P.inizio, oggi()) / 7) + 1;
+  return Math.max(1, Math.min(8, w));
+}
+function checkinDiOggi() {
+  var t = oggi(), c = D.programma.checkin;
+  for (var i = c.length - 1; i >= 0; i--) if (c[i].data === t) return c[i];
+  return null;
+}
+function coloreDi(c) {
+  if (!c) return null;
+  if (c.dolore >= 7) return "red";
+  if (c.dolore >= 4 || c.sonno <= 4 || c.energia < 5) return "amber";
+  return "green";
+}
+function consiglioColore(col) {
+  if (col === "green") return "Seduta completa come è scritta. È il giorno in cui si prova a progredire.";
+  if (col === "amber") return "Una serie in meno su ogni esercizio, carichi giù del 20%, niente esercizio di core. Riscaldamento e cardio restano.";
+  return "Niente pesi. Cyclette leggera e mobilità. Non si salta la palestra: si cambia la seduta.";
+}
+function prossimaLettera() {
+  var ordine = ["A", "B", "C"];
+  for (var i = D.sedute.length - 1; i >= 0; i--) {
+    var k = ordine.indexOf(D.sedute[i].programma);
+    if (k > -1) return ordine[(k + 1) % 3];
+  }
+  return "A";
+}
+function schedaProgramma(lettera) {
+  for (var i = 0; i < D.schede.length; i++) if (D.schede[i].programma === lettera) return D.schede[i];
+  return null;
+}
+// serie previste secondo settimana e colore del giorno
+function seriePreviste(ex, indice, settimana, colore) {
+  var n = +ex.serie || 1;
+  if (settimana === 1 && indice < 3) n = Math.max(1, n - 1);
+  if (settimana === 4 || settimana === 8) n = Math.ceil(n / 2);
+  if (settimana === 7 && indice === 0) n = n + 1;
+  if (colore === "amber") n = Math.max(1, n - 1);
+  return n;
+}
+function attivaProgramma() {
+  D.programma.attivo = true;
+  if (!D.programma.inizio) D.programma.inizio = oggi();
+  PROGRAMMA.schede.forEach(function (s) {
+    if (!schedaProgramma(s.programma)) {
+      var nuova = copia(s);
+      nuova.id = uid();
+      D.schede.push(nuova);
+    }
+  });
+}
+
+/* =========================================================
+   STORICO: cercare i dati passati di un esercizio
+   ========================================================= */
+function ultimaVolta(nome, escludiId) {
+  var k = chiaveNome(nome);
+  for (var i = D.sedute.length - 1; i >= 0; i--) {
+    var s = D.sedute[i];
+    if (s.id === escludiId) continue;
+    for (var j = 0; j < s.esercizi.length; j++) {
+      if (chiaveNome(s.esercizi[j].nome) === k && s.esercizi[j].serie.length) return { data: s.data, ex: s.esercizi[j] };
+    }
+  }
+  return null;
+}
+function testoSerie(ex) {
+  return ex.serie.map(function (x) { return testoUnaSerie(x, ex.unita); }).join(" · ");
+}
+function testoUnaSerie(x, unita) {
+  if (unita === "sec") return (x.rip || 0) + " s";
+  if (unita === "min") return (x.rip || 0) + " min";
+  if (x.kg) return x.kg + " kg × " + (x.rip || 0);
+  return (x.rip || 0) + " rip.";
+}
+function tuttiGliEsercizi() { // nomi conosciuti (schede + storico), per i suggerimenti
+  var visti = {}, out = [];
+  function add(n) { var k = chiaveNome(n); if (k && !visti[k]) { visti[k] = 1; out.push(n.trim()); } }
+  D.schede.forEach(function (s) { s.esercizi.forEach(function (e) { add(e.nome); }); });
+  D.sedute.forEach(function (s) { s.esercizi.forEach(function (e) { add(e.nome); }); });
+  return out.sort(function (a, b) { return a.localeCompare(b, "it"); });
+}
+function unitaConosciuta(nome) {
+  var k = chiaveNome(nome);
+  for (var i = 0; i < D.schede.length; i++)
+    for (var j = 0; j < D.schede[i].esercizi.length; j++)
+      if (chiaveNome(D.schede[i].esercizi[j].nome) === k) return D.schede[i].esercizi[j].unita || "kg";
+  var u = ultimaVolta(nome);
+  return u ? (u.ex.unita || "kg") : "kg";
+}
+
+/* =========================================================
+   4. SCHERMATE
+   ========================================================= */
+var stato = { vista: "oggi", param: null, modifica: null };
+var app = document.getElementById("app");
+var titoloEl = document.getElementById("titolo");
+var badgeEl = document.getElementById("badge");
+
+var VISTE = {
+  oggi: vistaOggi, checkin: vistaCheckin, allena: vistaAllena,
+  storico: vistaStorico, seduta: vistaSeduta,
+  progressi: vistaProgressi, esercizio: vistaEsercizio,
+  schede: vistaSchede, scheda: vistaScheda,
+  altro: vistaAltro, regole: vistaRegole
+};
+// a quale pulsante della barra appartiene ogni schermata
+var SEZIONE = { checkin: "oggi", allena: "oggi", seduta: "storico", esercizio: "progressi", scheda: "schede", regole: "altro" };
+
+function vai(vista, param) {
+  stato.vista = vista;
+  stato.param = param == null ? null : param;
+  disegna();
+  window.scrollTo(0, 0);
+}
+
+function disegna() {
+  var sez = SEZIONE[stato.vista] || stato.vista;
+  document.querySelectorAll("nav button").forEach(function (b) {
+    b.className = b.getAttribute("data-go") === sez ? "on" : "";
+  });
+  if (D.programma.attivo) { badgeEl.hidden = false; badgeEl.textContent = "Settimana " + settimanaCorrente() + " / 8"; }
+  else badgeEl.hidden = true;
+  (VISTE[stato.vista] || vistaOggi)();
+}
+
+function titolo(t) { titoloEl.textContent = t; }
+
+/* ---------- OGGI ---------- */
+function vistaOggi() {
+  titolo("Oggi");
+  var h = "";
+
+  if (!D.avviato) {
+    h += '<div class="card"><h3>Benvenuto</h3>'
+      + '<p class="sub" style="margin:6px 0 14px">Come userai l\'app su questo telefono? Potrai cambiare idea in "Altro".</p>'
+      + '<button class="btn" data-act="avvio-programma">Seguo il programma di 8 settimane</button>'
+      + '<button class="btn ghost" data-act="avvio-libero">Creo i miei allenamenti</button></div>';
+    app.innerHTML = h;
+    return;
+  }
+
+  if (D.bozza) {
+    h += '<div class="card"><h3>Allenamento in corso</h3>'
+      + '<p class="sub" style="margin:4px 0 12px">' + esc(D.bozza.nome) + ' · iniziato ' + dataBreve(D.bozza.data) + '</p>'
+      + '<button class="btn" data-go="allena">Riprendi</button></div>';
+  }
+
+  if (D.programma.attivo) h += bloccoProgramma();
+
+  // altri allenamenti
+  var libere = D.schede.filter(function (s) { return !(D.programma.attivo && s.programma); });
+  h += '<h2>' + (D.programma.attivo ? "Altro allenamento" : "Inizia un allenamento") + '</h2><div class="card tight">';
+  libere.forEach(function (s) {
+    h += '<button class="item" data-act="inizia-scheda" data-id="' + s.id + '"><span><b>' + esc(s.nome) + '</b>'
+      + (s.nota ? '<br><span class="sub">' + esc(s.nota) + '</span>' : '') + '</span>'
+      + '<span class="r chev">' + s.esercizi.length + ' esercizi</span></button>';
+  });
+  h += '<button class="item" data-act="inizia-vuoto"><span><b>Allenamento libero</b><br><span class="sub">aggiungi gli esercizi mentre ti alleni</span></span><span class="r chev"></span></button>';
+  h += '</div>';
+  if (!libere.length && !D.programma.attivo) {
+    h += '<p class="sub">Consiglio: in "Schede" crea le tue schede (per esempio "Petto e tricipiti") così ritrovi gli esercizi già pronti.</p>';
+  }
+
+  // riepilogo
+  var lun = inizioSettimana(oggi());
+  var sett = D.sedute.filter(function (s) { return s.data >= lun && s.colore !== "red-day"; }).length;
+  h += '<h2>Riepilogo</h2><div class="card tight">'
+    + '<div class="kv"><span>Allenamenti questa settimana</span><span>' + sett + '</span></div>'
+    + '<div class="kv"><span>Allenamenti in totale</span><span>' + D.sedute.length + '</span></div>';
+  var ultime = D.sedute.slice().sort(ordinaSedute).slice(0, 3);
+  ultime.forEach(function (s) {
+    h += '<button class="item" data-act="apri-seduta" data-id="' + s.id + '"><span>' + esc(s.nome) + '</span><span class="r chev">' + dataBreve(s.data) + '</span></button>';
+  });
+  h += '</div>';
+
+  app.innerHTML = h;
+}
+
+function bloccoProgramma() {
+  var c = checkinDiOggi(), col = coloreDi(c), w = settimanaCorrente(), h = "";
+  if (!c) {
+    h += '<div class="card"><h3>Prima di tutto: come stai oggi?</h3>'
+      + '<p class="sub" style="margin:6px 0 14px">Tre numeri da 0 a 10. Decidono la versione della seduta.</p>'
+      + '<button class="btn" data-go="checkin">Fai il check-in</button></div>';
+  } else {
+    h += '<div class="card"><div class="exhead"><div><h3>Giornata <span class="pill ' + COLORE_CLASSE[col] + '">' + COLORE_NOME[col] + '</span></h3>'
+      + '<div class="last">dolore ' + c.dolore + ' · energia ' + c.energia + ' · sonno ' + c.sonno + '</div></div>'
+      + '<button class="btn ghost sm" data-go="checkin">Rifai</button></div>'
+      + '<div class="note">' + consiglioColore(col) + '</div></div>';
+  }
+  h += '<div class="card"><h3>Settimana ' + w + '</h3><p class="sub" style="margin-top:6px">' + esc(PROGRAMMA.settimane[w]) + '</p></div>';
+
+  if (col === "red") {
+    h += '<div class="card"><h3>Oggi: versione rossa</h3>'
+      + '<ul><li>Niente pesi.</li><li>15-20 minuti di cyclette leggera.</li><li>Blocco di mobilità, lento.</li>'
+      + '<li>Se un\'articolazione è gonfia, calda o arrossata: niente nemmeno la cyclette. Riposo e telefonata al medico.</li></ul>'
+      + '<div class="mt"></div><button class="btn ghost" data-act="segna-rossa">Segna giornata rossa</button></div>';
+  } else {
+    var L = prossimaLettera(), s = schedaProgramma(L);
+    if (s) {
+      h += '<div class="card"><h3>Prossima: ' + esc(s.nome) + '</h3>'
+        + '<p class="sub" style="margin:6px 0 14px">' + esc(s.nota) + ' · riscaldamento, pesi, poi 10 min cardio</p>'
+        + '<button class="btn" data-act="inizia-scheda" data-id="' + s.id + '">Inizia ' + esc(s.nome) + '</button>'
+        + '<div class="row mt">';
+      ["A", "B", "C", "D"].forEach(function (x) {
+        var sx = schedaProgramma(x);
+        if (x !== L && sx) h += '<button class="btn ghost sm" style="flex:1" data-act="inizia-scheda" data-id="' + sx.id + '">' + x + '</button>';
+      });
+      h += '</div></div>';
+    }
+  }
+  return h;
+}
+
+/* ---------- CHECK-IN ---------- */
+function vistaCheckin() {
+  titolo("Check-in");
+  var c = checkinDiOggi() || { dolore: 2, energia: 7, sonno: 7 };
+  app.innerHTML = '<div class="card"><p class="sub" style="margin-bottom:16px">Da 0 a 10, come stai adesso.</p>'
+    + cursore("dolore", "Dolore", "0 nessuno · 10 fortissimo", c.dolore)
+    + cursore("energia", "Energia", "0 a terra · 10 piena", c.energia)
+    + cursore("sonno", "Sonno", "0 pessimo · 10 ottimo", c.sonno)
+    + '<div id="verdetto" style="margin:18px 0 14px"></div>'
+    + '<button class="btn" data-act="salva-checkin">Salva</button>'
+    + '<button class="btn ghost" data-go="oggi">Annulla</button></div>';
+  aggiornaVerdetto();
+}
+function cursore(k, nome, aiuto, v) {
+  return '<div style="margin-bottom:16px"><div class="sliderrow"><span>' + nome + '</span><b id="val-' + k + '">' + v + '</b></div>'
+    + '<input class="slider" type="range" min="0" max="10" step="1" value="' + v + '" id="sl-' + k + '" data-cursore="' + k + '">'
+    + '<div class="sub">' + aiuto + '</div></div>';
+}
+function leggiCursori() {
+  return { dolore: +document.getElementById("sl-dolore").value, energia: +document.getElementById("sl-energia").value, sonno: +document.getElementById("sl-sonno").value };
+}
+function aggiornaVerdetto() {
+  var col = coloreDi(leggiCursori());
+  document.getElementById("verdetto").innerHTML = '<span class="pill ' + COLORE_CLASSE[col] + '">Giornata ' + COLORE_NOME[col] + '</span>'
+    + '<div class="note">' + consiglioColore(col) + '</div>';
+}
+
+/* ---------- ALLENAMENTO IN CORSO ---------- */
+function nuovaBozza(scheda) {
+  var b = { id: uid(), data: oggi(), nome: "Allenamento libero", schedaId: null, programma: null, colore: null, settimana: null, durezza: 6, nota: "", esercizi: [] };
+  if (scheda) {
+    b.nome = scheda.nome; b.schedaId = scheda.id;
+    var prog = D.programma.attivo && scheda.programma;
+    if (prog) {
+      b.programma = scheda.programma;
+      b.colore = coloreDi(checkinDiOggi()) || "green";
+      b.settimana = settimanaCorrente();
+    }
+    scheda.esercizi.forEach(function (ex, i) {
+      if (prog && b.colore === "amber" && ex.core) return;
+      var n = prog ? seriePreviste(ex, i, b.settimana, b.colore) : (+ex.serie || 1);
+      var righe = [];
+      for (var k = 0; k < n; k++) righe.push({ kg: "", rip: "" });
+      b.esercizi.push({ nome: ex.nome, unita: ex.unita || "kg", obiettivo: n + " × " + (ex.rip || "?") + (ex.recupero ? " · recupero " + ex.recupero : ""), nota: ex.nota || "", fig: ex.fig || null, serie: righe });
+    });
+  }
+  return b;
+}
+
+function vistaAllena() {
+  var b = D.bozza;
+  if (!b) { vai("oggi"); return; }
+  titolo(b.nome);
+  var h = '<div class="card"><div class="exhead"><div style="flex:1"><label class="lab" style="margin-top:0">Data</label>'
+    + '<input type="date" value="' + esc(b.data) + '" data-bozza="data"></div>'
+    + (b.colore ? '<span class="pill ' + COLORE_CLASSE[b.colore] + '" style="margin-top:28px">' + COLORE_NOME[b.colore] + '</span>' : '')
+    + '</div>' + (b.modificaId ? '<p class="sub mt">Stai modificando un allenamento già salvato.</p>' : '') + '</div>';
+
+  if (b.programma && b.programma !== "D") {
+    h += '<div class="card"><h3>Riscaldamento, 8 minuti</h3><ul>'
+      + PROGRAMMA.riscaldamento.map(function (r) { return "<li>" + esc(r) + "</li>"; }).join("") + '</ul></div>';
+  }
+
+  h += '<div class="card">';
+  if (!b.esercizi.length) h += '<div class="empty">Nessun esercizio. Aggiungine uno qui sotto.</div>';
+  b.esercizi.forEach(function (ex, i) {
+    var prec = ultimaVolta(ex.nome, b.modificaId);
+    h += '<div class="ex"><div class="exhead"><div><h3>' + esc(ex.nome) + '</h3>'
+      + (ex.obiettivo ? '<div class="last">' + esc(ex.obiettivo) + '</div>' : '')
+      + (prec ? '<div class="last">ultima volta (' + dataBreve(prec.data) + '): ' + esc(testoSerie(prec.ex)) + '</div>' : '')
+      + '</div><button class="x" data-act="togli-esercizio" data-i="' + i + '" aria-label="Togli esercizio">×</button></div>';
+    ex.serie.forEach(function (s, k) {
+      var pr = prec && prec.ex.serie[k];
+      h += '<div class="setline"><span class="n">' + (k + 1) + '</span>' + campiSerie(ex.unita, i, k, s, pr) + '</div>';
+    });
+    h += '<div class="row mt"><button class="linkbtn" data-act="aggiungi-serie" data-i="' + i + '">+ serie</button>'
+      + (ex.serie.length > 1 ? '<button class="linkbtn" style="color:var(--muted)" data-act="togli-serie" data-i="' + i + '">− serie</button>' : '') + '</div>';
+    if (ex.nota) h += '<div class="note">' + esc(ex.nota) + '</div>';
+    if (ex.fig && PROGRAMMA.figure[ex.fig]) h += figura(ex.fig, "Vedi lo schema");
+    h += '</div>';
+  });
+  h += '</div>';
+
+  // aggiungi esercizio
+  h += '<div class="card"><h3>Aggiungi esercizio</h3>'
+    + '<input type="text" id="nuovo-ex" list="lista-ex" placeholder="Nome esercizio" autocomplete="off" style="margin-top:8px">'
+    + '<datalist id="lista-ex">' + tuttiGliEsercizi().map(function (n) { return '<option value="' + esc(n) + '">'; }).join("") + '</datalist>'
+    + '<select id="nuovo-unita" class="mt"><option value="kg">Peso e ripetizioni</option><option value="corpo">Solo ripetizioni</option><option value="sec">Durata in secondi</option><option value="min">Durata in minuti</option></select>'
+    + '<button class="btn ghost mt" data-act="aggiungi-esercizio">Aggiungi</button></div>';
+
+  if (b.programma && b.programma !== "D") {
+    h += '<div class="card"><h3>Chiusura</h3><p class="sub" style="margin-top:6px">' + esc(PROGRAMMA.chiusura) + '</p></div>';
+  }
+
+  h += '<div class="card"><h3>Com\'è andata?</h3>'
+    + '<div class="sliderrow" style="margin-top:10px"><span>Fatica (1 facile · 10 al limite)</span><b id="val-durezza">' + b.durezza + '</b></div>'
+    + '<input class="slider" type="range" min="1" max="10" step="1" value="' + b.durezza + '" data-bozza="durezza">'
+    + '<label class="lab">Note</label><textarea data-bozza="nota" placeholder="Facoltative">' + esc(b.nota) + '</textarea>'
+    + '<div class="mt"></div><button class="btn" data-act="salva-allenamento">Salva allenamento</button>'
+    + '<button class="btn danger" data-act="annulla-allenamento">' + (b.modificaId ? "Annulla modifiche" : "Scarta") + '</button></div>';
+
+  app.innerHTML = h;
+}
+
+function campiSerie(unita, i, k, s, prec) {
+  var att = ' inputmode="decimal" type="text" data-i="' + i + '" data-s="' + k + '"';
+  function ph(v, suf) { return v ? ' placeholder="' + esc(v) + (suf || "") + '"' : ''; }
+  if (unita === "sec" || unita === "min") {
+    return '<input' + att + ' data-f="rip" value="' + esc(s.rip) + '"' + (ph(prec && prec.rip) || ' placeholder="' + unita + '"') + '><span class="u">' + unita + '</span>';
+  }
+  var h = "";
+  if (unita !== "corpo") {
+    h += '<input' + att + ' data-f="kg" value="' + esc(s.kg) + '"' + (ph(prec && prec.kg) || ' placeholder="kg"') + '><span class="u">kg</span>';
+  }
+  h += '<input' + att.replace("decimal", "numeric") + ' data-f="rip" value="' + esc(s.rip) + '"' + (ph(prec && prec.rip) || ' placeholder="rip."') + '><span class="u">rip.</span>';
+  return h;
+}
+
+function figura(chiave, etichetta) {
+  var f = PROGRAMMA.figure[chiave];
+  return '<details class="schema"><summary>' + esc(etichetta || f.titolo) + '</summary>' + f.svg + '<div class="cap">' + esc(f.testo) + '</div></details>';
+}
+
+/* ---------- STORICO ---------- */
+function ordinaSedute(a, b) { return a.data < b.data ? 1 : a.data > b.data ? -1 : (b.creata || 0) - (a.creata || 0); }
+
+function vistaStorico() {
+  titolo("Storico");
+  if (!D.sedute.length) { app.innerHTML = '<div class="card"><div class="empty">Ancora nessun allenamento salvato.</div></div>'; return; }
+  var h = "", mese = "";
+  D.sedute.slice().sort(ordinaSedute).forEach(function (s) {
+    var d = dataDa(s.data), m = MESI_LUNGHI[d.getMonth()] + " " + d.getFullYear();
+    if (m !== mese) { if (mese) h += '</div>'; h += '<h2>' + m + '</h2><div class="card tight">'; mese = m; }
+    var info = s.colore === "red-day" ? "giornata rossa" : s.esercizi.length + " esercizi";
+    h += '<button class="item" data-act="apri-seduta" data-id="' + s.id + '"><span><b>' + esc(s.nome) + '</b><br><span class="sub">' + dataLunga(s.data) + ' · ' + info + '</span></span>'
+      + '<span class="r chev">' + (s.colore && COLORE_CLASSE[s.colore] ? '<span class="pill ' + COLORE_CLASSE[s.colore] + '">' + COLORE_NOME[s.colore] + '</span>' : '') + '</span></button>';
+  });
+  h += '</div>';
+  app.innerHTML = h;
+}
+
+function trovaSeduta(id) { for (var i = 0; i < D.sedute.length; i++) if (D.sedute[i].id === id) return D.sedute[i]; return null; }
+
+function vistaSeduta() {
+  var s = trovaSeduta(stato.param);
+  if (!s) { vai("storico"); return; }
+  titolo(s.nome);
+  var h = '<div class="card tight"><div class="kv"><span>Data</span><span>' + dataLunga(s.data) + '</span></div>';
+  if (s.colore && COLORE_CLASSE[s.colore]) h += '<div class="kv"><span>Giornata</span><span><span class="pill ' + COLORE_CLASSE[s.colore] + '">' + COLORE_NOME[s.colore] + '</span></span></div>';
+  if (s.settimana) h += '<div class="kv"><span>Settimana del programma</span><span>' + s.settimana + '</span></div>';
+  if (s.durezza) h += '<div class="kv"><span>Fatica</span><span>' + s.durezza + ' / 10</span></div>';
+  h += '</div>';
+  if (s.nota) h += '<div class="card"><h3>Note</h3><p class="sub" style="white-space:pre-wrap">' + esc(s.nota) + '</p></div>';
+  if (s.colore === "red-day") h += '<div class="card"><p class="sub">Giornata rossa: niente pesi, cyclette leggera e mobilità.</p></div>';
+  if (s.esercizi.length) {
+    h += '<div class="card tight">';
+    s.esercizi.forEach(function (ex) {
+      h += '<div class="kv" style="display:block"><b>' + esc(ex.nome) + '</b><div class="sub">' + esc(testoSerie(ex)) + '</div></div>';
+    });
+    h += '</div>';
+  }
+  if (s.colore !== "red-day") {
+    h += '<button class="btn" data-act="rifai-seduta" data-id="' + s.id + '">Rifai questo allenamento oggi</button>'
+      + '<button class="btn ghost" data-act="modifica-seduta" data-id="' + s.id + '">Modifica</button>';
+  }
+  h += '<button class="btn danger" data-act="elimina-seduta" data-id="' + s.id + '">Elimina</button>';
+  app.innerHTML = h;
+}
+
+/* ---------- PROGRESSI ---------- */
+// per ogni allenamento: la serie migliore di quell'esercizio
+function serieStorica(nome) {
+  var k = chiaveNome(nome), out = [];
+  D.sedute.slice().sort(function (a, b) { return -ordinaSedute(a, b); }).forEach(function (s) {
+    s.esercizi.forEach(function (ex) {
+      if (chiaveNome(ex.nome) !== k || !ex.serie.length) return;
+      var top = null, volume = 0;
+      ex.serie.forEach(function (x) {
+        volume += (x.kg || 0) * (x.rip || 0);
+        if (!top || (x.kg || 0) > (top.kg || 0) || ((x.kg || 0) === (top.kg || 0) && (x.rip || 0) > (top.rip || 0))) top = x;
+      });
+      out.push({ data: s.data, id: s.id, top: top, volume: volume, unita: ex.unita, serie: ex.serie.length });
+    });
+  });
+  return out;
+}
+
+function vistaProgressi() {
+  titolo("Progressi");
+  if (!D.sedute.length) { app.innerHTML = '<div class="card"><div class="empty">I progressi compaiono dopo il primo allenamento salvato.</div></div>'; return; }
+
+  // allenamenti nelle ultime 8 settimane
+  var lun = inizioSettimana(oggi()), conteggi = [];
+  for (var w = 7; w >= 0; w--) {
+    var d = dataDa(lun); d.setDate(d.getDate() - 7 * w);
+    var da = isoDi(d), a = new Date(d); a.setDate(a.getDate() + 7);
+    var aIso = isoDi(a);
+    conteggi.push({ etichetta: dataBreve(da), n: D.sedute.filter(function (s) { return s.data >= da && s.data < aIso && s.colore !== "red-day"; }).length });
+  }
+  var h = '<div class="card"><h3>Allenamenti a settimana</h3><p class="sub">ultime 8 settimane</p>' + barre(conteggi) + '</div>';
+
+  // elenco esercizi
+  var mappa = {};
+  D.sedute.forEach(function (s) {
+    s.esercizi.forEach(function (ex) {
+      var k = chiaveNome(ex.nome);
+      if (!mappa[k]) mappa[k] = { nome: ex.nome.trim(), volte: 0, ultima: "" };
+      mappa[k].volte++;
+      if (s.data > mappa[k].ultima) mappa[k].ultima = s.data;
+    });
+  });
+  var lista = Object.keys(mappa).map(function (k) { return mappa[k]; }).sort(function (a, b) { return a.ultima < b.ultima ? 1 : -1; });
+  h += '<h2>Esercizi</h2><div class="card tight">';
+  if (!lista.length) h += '<div class="empty">Nessun esercizio registrato.</div>';
+  lista.forEach(function (e) {
+    h += '<button class="item" data-act="apri-esercizio" data-nome="' + esc(e.nome) + '"><span><b>' + esc(e.nome) + '</b><br><span class="sub">' + e.volte + (e.volte === 1 ? " volta" : " volte") + ' · ultima ' + dataBreve(e.ultima) + '</span></span><span class="r chev"></span></button>';
+  });
+  h += '</div>';
+  app.innerHTML = h;
+}
+
+function barre(dati) {
+  var W = 320, H = 120, max = Math.max(1, Math.max.apply(null, dati.map(function (d) { return d.n; })));
+  var bw = W / dati.length, s = '<svg class="chart" viewBox="0 0 ' + W + ' ' + (H + 18) + '" role="img" aria-label="Allenamenti per settimana">';
+  s += '<line class="ax" x1="0" y1="' + H + '" x2="' + W + '" y2="' + H + '"/>';
+  dati.forEach(function (d, i) {
+    var bh = d.n / max * (H - 18), x = i * bw + bw * 0.2;
+    if (d.n) s += '<rect class="pt" x="' + x + '" y="' + (H - bh) + '" width="' + (bw * 0.6) + '" height="' + bh + '" rx="3"/>';
+    s += '<text x="' + (x + bw * 0.3) + '" y="' + (H - bh - 4) + '" text-anchor="middle">' + d.n + '</text>';
+    if (i % 2 === 1 || dati.length <= 4) s += '<text x="' + (x + bw * 0.3) + '" y="' + (H + 14) + '" text-anchor="middle">' + d.etichetta + '</text>';
+  });
+  return s + '</svg>';
+}
+
+function linea(punti, suffisso) {
+  var W = 320, H = 140, pad = 26;
+  var vals = punti.map(function (p) { return p.v; });
+  var min = Math.min.apply(null, vals), max = Math.max.apply(null, vals);
+  if (min === max) { min = min - 1; max = max + 1; }
+  function X(i) { return punti.length === 1 ? W / 2 : pad + i * (W - 2 * pad) / (punti.length - 1); }
+  function Y(v) { return 26 + (1 - (v - min) / (max - min)) * (H - 38); }
+  var s = '<svg class="chart" viewBox="0 0 ' + W + ' ' + (H + 18) + '" role="img" aria-label="Andamento">';
+  s += '<line class="ax" x1="0" y1="' + H + '" x2="' + W + '" y2="' + H + '"/>';
+  s += '<polyline class="ln" points="' + punti.map(function (p, i) { return X(i) + "," + Y(p.v); }).join(" ") + '"/>';
+  punti.forEach(function (p, i) { s += '<circle class="pt" cx="' + X(i) + '" cy="' + Y(p.v) + '" r="3.5"/>'; });
+  var ultimo = punti.length - 1;
+  s += '<text x="' + X(0) + '" y="' + (H + 14) + '" text-anchor="start">' + dataBreve(punti[0].data) + '</text>';
+  if (ultimo > 0) s += '<text x="' + X(ultimo) + '" y="' + (H + 14) + '" text-anchor="end">' + dataBreve(punti[ultimo].data) + '</text>';
+  s += '<text x="' + X(ultimo) + '" y="' + (Y(punti[ultimo].v) - 8) + '" text-anchor="end">' + punti[ultimo].v + suffisso + '</text>';
+  return s + '</svg>';
+}
+
+function vistaEsercizio() {
+  var nome = stato.param;
+  titolo(nome);
+  var st = serieStorica(nome);
+  if (!st.length) { vai("progressi"); return; }
+  var conPeso = st.some(function (x) { return x.top.kg; });
+  var unita = st[st.length - 1].unita;
+  var suf = conPeso ? " kg" : unita === "sec" ? " s" : unita === "min" ? " min" : " rip";
+  var punti = st.map(function (x) { return { data: x.data, v: conPeso ? (x.top.kg || 0) : (x.top.rip || 0) }; });
+
+  var h = '<div class="card"><h3>' + (conPeso ? "Peso migliore" : unita === "sec" || unita === "min" ? "Durata migliore" : "Ripetizioni migliori") + '</h3>'
+    + '<p class="sub">per ogni allenamento</p>' + linea(punti, suf) + '</div>';
+
+  var primo = punti[0].v, ultimo = punti[punti.length - 1].v, diff = Math.round((ultimo - primo) * 10) / 10;
+  var record = Math.max.apply(null, punti.map(function (p) { return p.v; }));
+  h += '<div class="card tight"><div class="kv"><span>Record</span><span>' + record + suf + '</span></div>'
+    + '<div class="kv"><span>Dalla prima volta</span><span style="color:' + (diff > 0 ? "var(--green)" : "var(--muted)") + '">' + (diff > 0 ? "+" : "") + diff + suf + '</span></div>'
+    + '<div class="kv"><span>Volte registrato</span><span>' + st.length + '</span></div></div>';
+
+  h += '<h2>Storico</h2><div class="card tight"><table><thead><tr><th>Data</th><th>Serie migliore</th><th class="num">Serie</th>' + (conPeso ? '<th class="num">Volume</th>' : '') + '</tr></thead><tbody>';
+  st.slice().reverse().forEach(function (x) {
+    h += '<tr><td>' + dataBreve(x.data) + '</td><td>' + esc(testoUnaSerie(x.top, x.unita)) + '</td><td class="num">' + x.serie + '</td>'
+      + (conPeso ? '<td class="num">' + Math.round(x.volume) + '</td>' : '') + '</tr>';
+  });
+  h += '</tbody></table></div>';
+  if (conPeso) h += '<p class="sub">Volume = somma di kg × ripetizioni di tutte le serie.</p>';
+  app.innerHTML = h;
+}
+
+/* ---------- SCHEDE ---------- */
+function trovaScheda(id) { for (var i = 0; i < D.schede.length; i++) if (D.schede[i].id === id) return D.schede[i]; return null; }
+
+function vistaSchede() {
+  titolo("Schede");
+  var h = '<p class="sub" style="margin-bottom:12px">Una scheda è un allenamento già pronto: lo apri e trovi gli esercizi da compilare.</p>';
+  h += '<div class="card tight">';
+  if (!D.schede.length) h += '<div class="empty">Nessuna scheda.</div>';
+  D.schede.forEach(function (s) {
+    h += '<button class="item" data-act="apri-scheda" data-id="' + s.id + '"><span><b>' + esc(s.nome) + '</b>' + (s.programma ? ' <span class="pill p-green">programma</span>' : '')
+      + '<br><span class="sub">' + s.esercizi.length + ' esercizi' + (s.nota ? ' · ' + esc(s.nota) : '') + '</span></span><span class="r chev"></span></button>';
+  });
+  h += '</div><button class="btn" data-act="nuova-scheda">Nuova scheda</button>';
+  app.innerHTML = h;
+}
+
+function vistaScheda() {
+  var s = stato.modifica;
+  if (!s) { vai("schede"); return; }
+  titolo(s.id ? "Modifica scheda" : "Nuova scheda");
+  var h = '<div class="card"><label class="lab" style="margin-top:0">Nome</label><input type="text" data-sc="nome" value="' + esc(s.nome) + '" placeholder="Es. Petto e tricipiti">'
+    + '<label class="lab">Descrizione</label><input type="text" data-sc="nota" value="' + esc(s.nota) + '" placeholder="Facoltativa"></div>';
+  h += '<h2>Esercizi</h2>';
+  s.esercizi.forEach(function (ex, i) {
+    h += '<div class="card"><div class="exhead"><b>' + (i + 1) + '.</b><span>'
+      + (i > 0 ? '<button class="x" data-act="sc-su" data-i="' + i + '" aria-label="Sposta su">↑</button>' : '')
+      + (i < s.esercizi.length - 1 ? '<button class="x" data-act="sc-giu" data-i="' + i + '" aria-label="Sposta giù">↓</button>' : '')
+      + '<button class="x" data-act="sc-togli" data-i="' + i + '" aria-label="Togli">×</button></span></div>'
+      + '<input type="text" list="lista-ex" data-sce="nome" data-i="' + i + '" value="' + esc(ex.nome) + '" placeholder="Nome esercizio">'
+      + '<div class="row mt"><div style="flex:1"><label class="lab" style="margin-top:0">Serie</label><input type="text" inputmode="numeric" data-sce="serie" data-i="' + i + '" value="' + esc(ex.serie) + '"></div>'
+      + '<div style="flex:2"><label class="lab" style="margin-top:0">Ripetizioni / durata</label><input type="text" data-sce="rip" data-i="' + i + '" value="' + esc(ex.rip) + '" placeholder="es. 8-10"></div></div>'
+      + '<div class="row"><div style="flex:1"><label class="lab">Recupero</label><input type="text" data-sce="recupero" data-i="' + i + '" value="' + esc(ex.recupero || "") + '" placeholder="es. 90 s"></div>'
+      + '<div style="flex:1"><label class="lab">Tipo</label><select data-sce="unita" data-i="' + i + '">'
+      + ["kg", "corpo", "sec", "min"].map(function (u) { return '<option value="' + u + '"' + ((ex.unita || "kg") === u ? " selected" : "") + '>' + ETICHETTA_UNITA[u] + '</option>'; }).join("")
+      + '</select></div></div>'
+      + '<label class="lab">Nota</label><input type="text" data-sce="nota" data-i="' + i + '" value="' + esc(ex.nota || "") + '" placeholder="Facoltativa"></div>';
+  });
+  h += '<datalist id="lista-ex">' + tuttiGliEsercizi().map(function (n) { return '<option value="' + esc(n) + '">'; }).join("") + '</datalist>';
+  h += '<button class="btn ghost" data-act="sc-aggiungi">+ Aggiungi esercizio</button>'
+    + '<div class="mt"></div><button class="btn" data-act="sc-salva">Salva scheda</button>'
+    + '<button class="btn ghost" data-act="sc-annulla">Annulla</button>'
+    + (s.id ? '<button class="btn danger" data-act="sc-elimina">Elimina scheda</button>' : '');
+  app.innerHTML = h;
+}
+
+/* ---------- ALTRO ---------- */
+function vistaAltro() {
+  titolo("Altro");
+  var P = D.programma, h = "";
+
+  h += '<div class="card"><h3>Programma 8 settimane</h3>';
+  if (P.attivo) {
+    var opz = '<option value="0">Automatica (ora ' + settimanaCorrente() + ')</option>';
+    for (var i = 1; i <= 8; i++) opz += '<option value="' + i + '"' + (P.settimanaManuale === i ? " selected" : "") + '>Settimana ' + i + '</option>';
+    h += '<p class="sub" style="margin:6px 0 4px">Attivo. Le sedute A, B, C, D sono nelle schede.</p>'
+      + '<label class="lab">Data di inizio</label><input type="date" id="prog-inizio" value="' + esc(P.inizio || oggi()) + '">'
+      + '<label class="lab">Settimana</label><select id="prog-settimana">' + opz + '</select>'
+      + '<div class="mt"></div><button class="btn ghost" data-go="regole">Regole e schemi degli esercizi</button>'
+      + '<button class="btn ghost" data-act="disattiva-programma">Disattiva il programma</button>';
+  } else {
+    h += '<p class="sub" style="margin:6px 0 12px">Sedute A/B/C/D con check-in giornaliero a semaforo (dolore, energia, sonno) che adatta le serie.</p>'
+      + '<button class="btn ghost" data-act="attiva-programma">Attiva il programma</button>';
+  }
+  h += '</div>';
+
+  h += '<div class="card"><h3>Backup</h3>'
+    + '<p class="sub" style="margin:6px 0 12px">I dati stanno solo su questo telefono. Se disinstalli l\'app o cancelli i dati di Chrome si perdono. '
+    + 'Ogni tanto salva un backup: è un file che finisce nei Download. Puoi mandarlo su WhatsApp o Drive per tenerlo al sicuro.</p>'
+    + '<button class="btn" data-act="esporta">Salva backup</button>'
+    + '<button class="btn ghost" data-act="importa">Ripristina da un backup</button>'
+    + '<input type="file" id="file-backup" accept="application/json,.json" hidden></div>';
+
+  h += '<div class="card tight"><div class="kv"><span>Allenamenti salvati</span><span>' + D.sedute.length + '</span></div>'
+    + '<div class="kv"><span>Schede</span><span>' + D.schede.length + '</span></div>'
+    + '<div class="kv"><span>Versione app</span><span>' + VERSIONE_APP + '</span></div></div>';
+
+  h += '<div class="card"><h3>Ricomincia da zero</h3><p class="sub" style="margin:6px 0 12px">Cancella tutto ciò che è salvato su questo telefono. Non si torna indietro.</p>'
+    + '<button class="btn danger" data-act="reset">Cancella tutto</button></div>';
+  app.innerHTML = h;
+}
+
+function vistaRegole() {
+  titolo("Regole");
+  var h = '<div class="card"><h3>Le sei regole</h3><ul>' + PROGRAMMA.regole.map(function (r) { return "<li>" + esc(r) + "</li>"; }).join("") + '</ul></div>';
+  h += '<div class="card"><h3>Il semaforo</h3>'
+    + '<div class="kv"><span><span class="pill p-green">Verde</span> dolore 0-3, energia 5+</span><span>seduta completa</span></div>'
+    + '<div class="kv"><span><span class="pill p-amber">Giallo</span> dolore 4-6, energia sotto 5 o sonno 4 o meno</span><span>una serie in meno, -20%</span></div>'
+    + '<div class="kv"><span><span class="pill p-red">Rosso</span> dolore 7+</span><span>niente pesi</span></div>'
+    + '<div class="note">Non si salta la seduta: si cambia la seduta.</div></div>';
+  h += '<div class="card"><h3>Ci si ferma subito se</h3><ul>' + PROGRAMMA.stop.map(function (r) { return "<li>" + esc(r) + "</li>"; }).join("") + '</ul>'
+    + '<div class="note">Il muscolo che fa male al tatto ma si muove bene è normale. L\'articolazione che fa male a riposo e si muove peggio non lo è: chiama il medico.</div></div>';
+  h += '<div class="card"><h3>Gli schemi</h3><p class="sub">I movimenti in cui la posizione sbagliata fa danno.</p>'
+    + Object.keys(PROGRAMMA.figure).map(function (k) { return figura(k); }).join("") + '</div>';
+  h += '<div class="card tight">' + Object.keys(PROGRAMMA.settimane).map(function (k) {
+    return '<div class="kv"><span><b>' + k + '</b></span><span style="text-align:left;flex:1;margin-left:10px">' + esc(PROGRAMMA.settimane[k]) + '</span></div>';
+  }).join("") + '</div>';
+  app.innerHTML = h;
+}
+
+/* =========================================================
+   5. AZIONI
+   ========================================================= */
+var AZIONI = {
+  "avvio-programma": function () { D.avviato = true; attivaProgramma(); salva(); vai("oggi"); },
+  "avvio-libero": function () { D.avviato = true; salva(); vai("oggi"); },
+
+  "salva-checkin": function () {
+    var c = leggiCursori(); c.data = oggi();
+    D.programma.checkin = D.programma.checkin.filter(function (x) { return x.data !== c.data; });
+    D.programma.checkin.push(c);
+    salva(); vai("oggi");
+  },
+  "segna-rossa": function () {
+    D.sedute.push({ id: uid(), creata: Date.now(), data: oggi(), nome: "Giornata rossa", schedaId: null, programma: "RED", colore: "red-day", settimana: settimanaCorrente(), durezza: 0, nota: "", esercizi: [] });
+    salva(); avviso("Giornata rossa segnata."); vai("oggi");
+  },
+
+  "inizia-scheda": function (el) {
+    if (D.bozza && !confirm("C'è già un allenamento in corso. Vuoi scartarlo e iniziarne un altro?")) return;
+    D.bozza = nuovaBozza(trovaScheda(el.getAttribute("data-id")));
+    salva(); vai("allena");
+  },
+  "inizia-vuoto": function () {
+    if (D.bozza && !confirm("C'è già un allenamento in corso. Vuoi scartarlo e iniziarne un altro?")) return;
+    D.bozza = nuovaBozza(null); salva(); vai("allena");
+  },
+  "aggiungi-serie": function (el) {
+    var ex = D.bozza.esercizi[+el.getAttribute("data-i")];
+    var ult = ex.serie[ex.serie.length - 1];
+    ex.serie.push({ kg: ult ? ult.kg : "", rip: "" });
+    salva(); disegna();
+  },
+  "togli-serie": function (el) {
+    var ex = D.bozza.esercizi[+el.getAttribute("data-i")];
+    if (ex.serie.length > 1) ex.serie.pop();
+    salva(); disegna();
+  },
+  "togli-esercizio": function (el) {
+    var i = +el.getAttribute("data-i");
+    if (!confirm("Togliere \"" + D.bozza.esercizi[i].nome + "\" da questo allenamento?")) return;
+    D.bozza.esercizi.splice(i, 1); salva(); disegna();
+  },
+  "aggiungi-esercizio": function () {
+    var nome = document.getElementById("nuovo-ex").value.trim();
+    if (!nome) { avviso("Scrivi il nome dell'esercizio."); return; }
+    var scelta = document.getElementById("nuovo-unita").value;
+    D.bozza.esercizi.push({ nome: nome, unita: scelta, obiettivo: "", nota: "", fig: null, serie: [{ kg: "", rip: "" }] });
+    salva(); disegna();
+    window.scrollTo(0, document.body.scrollHeight);
+  },
+  "salva-allenamento": function () {
+    var b = D.bozza, esercizi = [];
+    b.esercizi.forEach(function (ex) {
+      var serie = [];
+      ex.serie.forEach(function (x) {
+        var kg = numero(x.kg), rip = numero(x.rip);
+        if (kg !== null || rip !== null) serie.push({ kg: kg || 0, rip: rip || 0 });
+      });
+      if (serie.length) esercizi.push({ nome: ex.nome.trim(), unita: ex.unita, serie: serie });
+    });
+    if (!esercizi.length && !confirm("Non hai scritto nessuna serie. Salvare lo stesso?")) return;
+    var s = { id: b.modificaId || b.id, creata: b.creata || Date.now(), data: b.data || oggi(), nome: b.nome, schedaId: b.schedaId, programma: b.programma,
+      colore: b.colore, settimana: b.settimana, durezza: b.durezza, nota: b.nota, esercizi: esercizi };
+    if (b.modificaId) D.sedute = D.sedute.map(function (x) { return x.id === b.modificaId ? s : x; });
+    else D.sedute.push(s);
+    if (D.programma.attivo && b.programma && !D.programma.inizio) D.programma.inizio = s.data;
+    D.bozza = null;
+    salva(); avviso("Allenamento salvato."); vai("seduta", s.id);
+  },
+  "annulla-allenamento": function () {
+    var b = D.bozza;
+    if (!b.modificaId && !confirm("Scartare questo allenamento? Quello che hai scritto andrà perso.")) return;
+    D.bozza = null; salva();
+    if (b.modificaId) vai("seduta", b.modificaId); else vai("oggi");
+  },
+
+  "apri-seduta": function (el) { vai("seduta", el.getAttribute("data-id")); },
+  "rifai-seduta": function (el) {
+    if (D.bozza && !confirm("C'è già un allenamento in corso. Vuoi scartarlo?")) return;
+    var s = trovaSeduta(el.getAttribute("data-id"));
+    var b = nuovaBozza(null);
+    b.nome = s.nome;
+    b.esercizi = s.esercizi.map(function (ex) {
+      return { nome: ex.nome, unita: ex.unita, obiettivo: "", nota: "", fig: null, serie: ex.serie.map(function () { return { kg: "", rip: "" }; }) };
+    });
+    D.bozza = b; salva(); vai("allena");
+  },
+  "modifica-seduta": function (el) {
+    if (D.bozza && !confirm("C'è già un allenamento in corso. Vuoi scartarlo?")) return;
+    var s = copia(trovaSeduta(el.getAttribute("data-id")));
+    s.modificaId = s.id;
+    s.esercizi = s.esercizi.map(function (ex) {
+      return { nome: ex.nome, unita: ex.unita, obiettivo: "", nota: "", fig: null, serie: ex.serie.map(function (x) { return { kg: x.kg ? String(x.kg) : "", rip: x.rip ? String(x.rip) : "" }; }) };
+    });
+    D.bozza = s; salva(); vai("allena");
+  },
+  "elimina-seduta": function (el) {
+    if (!confirm("Eliminare questo allenamento?")) return;
+    var id = el.getAttribute("data-id");
+    D.sedute = D.sedute.filter(function (s) { return s.id !== id; });
+    salva(); vai("storico");
+  },
+
+  "apri-esercizio": function (el) { vai("esercizio", el.getAttribute("data-nome")); },
+
+  "apri-scheda": function (el) { stato.modifica = copia(trovaScheda(el.getAttribute("data-id"))); vai("scheda"); },
+  "nuova-scheda": function () {
+    stato.modifica = { id: null, nome: "", nota: "", programma: null, esercizi: [{ nome: "", serie: 3, rip: "8-12", recupero: "", unita: "kg", nota: "" }] };
+    vai("scheda");
+  },
+  "sc-aggiungi": function () { stato.modifica.esercizi.push({ nome: "", serie: 3, rip: "8-12", recupero: "", unita: "kg", nota: "" }); disegna(); },
+  "sc-togli": function (el) { stato.modifica.esercizi.splice(+el.getAttribute("data-i"), 1); disegna(); },
+  "sc-su": function (el) { sposta(stato.modifica.esercizi, +el.getAttribute("data-i"), -1); disegna(); },
+  "sc-giu": function (el) { sposta(stato.modifica.esercizi, +el.getAttribute("data-i"), 1); disegna(); },
+  "sc-salva": function () {
+    var s = stato.modifica;
+    s.nome = s.nome.trim();
+    if (!s.nome) { avviso("Dai un nome alla scheda."); return; }
+    s.esercizi = s.esercizi.filter(function (e) { return e.nome.trim(); }).map(function (e) {
+      e.nome = e.nome.trim(); e.serie = Math.max(1, Math.round(numero(e.serie) || 1)); return e;
+    });
+    if (s.id) D.schede = D.schede.map(function (x) { return x.id === s.id ? s : x; });
+    else { s.id = uid(); D.schede.push(s); }
+    stato.modifica = null; salva(); avviso("Scheda salvata."); vai("schede");
+  },
+  "sc-annulla": function () { stato.modifica = null; vai("schede"); },
+  "sc-elimina": function () {
+    if (!confirm("Eliminare la scheda \"" + stato.modifica.nome + "\"? Gli allenamenti già fatti restano nello storico.")) return;
+    var id = stato.modifica.id;
+    D.schede = D.schede.filter(function (x) { return x.id !== id; });
+    stato.modifica = null; salva(); vai("schede");
+  },
+
+  "attiva-programma": function () { D.avviato = true; attivaProgramma(); salva(); avviso("Programma attivato."); vai("oggi"); },
+  "disattiva-programma": function () {
+    if (!confirm("Disattivare il programma? Le schede A-D e lo storico restano.")) return;
+    D.programma.attivo = false; salva(); disegna();
+  },
+  "esporta": esporta,
+  "importa": function () { document.getElementById("file-backup").click(); },
+  "reset": function () {
+    if (!confirm("Cancellare davvero tutti i dati su questo telefono?")) return;
+    if (!confirm("Sicuro? Non si potrà recuperare nulla se non hai un backup.")) return;
+    D = datiVuoti(); salva(); vai("oggi");
+  }
+};
+
+function sposta(arr, i, dir) {
+  var j = i + dir; if (j < 0 || j >= arr.length) return;
+  var t = arr[i]; arr[i] = arr[j]; arr[j] = t;
+}
+
+function esporta() {
+  var testo = JSON.stringify(D, null, 1);
+  var nome = "allenamento-backup-" + oggi() + ".json";
+  var blob = new Blob([testo], { type: "application/json" });
+  // sui telefoni Android prova prima la condivisione (WhatsApp, Drive, email...)
+  try {
+    var file = new File([blob], nome, { type: "application/json" });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      navigator.share({ files: [file], title: nome }).catch(function () { scarica(blob, nome); });
+      return;
+    }
+  } catch (e) { /* si passa al download */ }
+  scarica(blob, nome);
+}
+function scarica(blob, nome) {
+  var a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = nome;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function () { URL.revokeObjectURL(a.href); }, 2000);
+  avviso("Backup salvato nei Download.");
+}
+function importa(file) {
+  var r = new FileReader();
+  r.onload = function () {
+    try {
+      var p = JSON.parse(r.result);
+      if (!p || !Array.isArray(p.sedute) || !Array.isArray(p.schede)) throw new Error("formato");
+      if (!confirm("Il backup contiene " + p.sedute.length + " allenamenti. Sostituire i dati attuali?")) return;
+      D = normalizza(p); D.avviato = true; salva(); avviso("Backup ripristinato."); vai("oggi");
+    } catch (e) { avviso("Questo file non è un backup valido."); }
+  };
+  r.readAsText(file);
+}
+
+var timerAvviso = null;
+function avviso(testo) {
+  var t = document.querySelector(".toast");
+  if (!t) { t = document.createElement("div"); t.className = "toast"; document.body.appendChild(t); }
+  t.textContent = testo; t.hidden = false;
+  clearTimeout(timerAvviso);
+  timerAvviso = setTimeout(function () { t.hidden = true; }, 2600);
+}
+
+/* --- un solo ascoltatore per tutti i tocchi --- */
+document.addEventListener("click", function (ev) {
+  var el = ev.target.closest("[data-act],[data-go]");
+  if (!el) return;
+  var go = el.getAttribute("data-go");
+  if (go) {
+    if (go === "schede") stato.modifica = null;
+    vai(go); return;
+  }
+  var f = AZIONI[el.getAttribute("data-act")];
+  if (f) f(el);
+});
+
+/* --- quando si scrive in un campo --- */
+document.addEventListener("input", function (ev) {
+  var el = ev.target;
+  if (el.hasAttribute("data-cursore")) {
+    document.getElementById("val-" + el.getAttribute("data-cursore")).textContent = el.value;
+    aggiornaVerdetto(); return;
+  }
+  if (el.hasAttribute("data-f") && D.bozza) { // kg o ripetizioni
+    D.bozza.esercizi[+el.getAttribute("data-i")].serie[+el.getAttribute("data-s")][el.getAttribute("data-f")] = el.value;
+    salva(); return;
+  }
+  if (el.hasAttribute("data-bozza") && D.bozza) {
+    var campo = el.getAttribute("data-bozza");
+    D.bozza[campo] = campo === "durezza" ? +el.value : el.value;
+    if (campo === "durezza") document.getElementById("val-durezza").textContent = el.value;
+    salva(); return;
+  }
+  if (el.hasAttribute("data-sc") && stato.modifica) { stato.modifica[el.getAttribute("data-sc")] = el.value; return; }
+  if (el.hasAttribute("data-sce") && stato.modifica) {
+    stato.modifica.esercizi[+el.getAttribute("data-i")][el.getAttribute("data-sce")] = el.value; return;
+  }
+});
+
+document.addEventListener("change", function (ev) {
+  var el = ev.target;
+  if (el.id === "prog-inizio" && el.value) { D.programma.inizio = el.value; salva(); disegna(); }
+  if (el.id === "prog-settimana") { D.programma.settimanaManuale = +el.value; salva(); disegna(); }
+  if (el.id === "file-backup" && el.files[0]) importa(el.files[0]);
+  if (el.id === "nuovo-ex" && el.value) document.getElementById("nuovo-unita").value = unitaConosciuta(el.value);
+});
+
+/* =========================================================
+   AVVIO
+   ========================================================= */
+carica();
+if (D.bozza) stato.vista = "oggi";
+disegna();
+
+// chiede a Chrome di non cancellare i dati quando il telefono è pieno
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {});
+
+// funzionamento offline
+if ("serviceWorker" in navigator && location.protocol.indexOf("http") === 0) {
+  navigator.serviceWorker.register("sw.js").catch(function () {});
+}

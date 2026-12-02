@@ -47,8 +47,23 @@ function normalizza(p) {
   var d = datiVuoti();
   if (!p || typeof p !== "object") return d;
   d.avviato = !!p.avviato;
-  d.schede = Array.isArray(p.schede) ? p.schede : [];
-  d.sedute = Array.isArray(p.sedute) ? p.sedute : [];
+  // si tengono solo le voci ben formate, così un file rovinato non blocca l'app
+  d.schede = (Array.isArray(p.schede) ? p.schede : []).filter(function (s) {
+    return s && typeof s === "object" && Array.isArray(s.esercizi);
+  }).map(function (s) {
+    s.id = s.id || uid(); s.nome = String(s.nome || "Scheda"); s.nota = s.nota || "";
+    s.esercizi = s.esercizi.filter(function (e) { return e && typeof e === "object"; });
+    s.esercizi.forEach(function (e) { e.nome = String(e.nome || ""); });
+    return s;
+  });
+  d.sedute = (Array.isArray(p.sedute) ? p.sedute : []).filter(function (s) {
+    return s && typeof s === "object" && /^\d{4}-\d{2}-\d{2}$/.test(s.data) && Array.isArray(s.esercizi);
+  }).map(function (s) {
+    s.id = s.id || uid(); s.nome = String(s.nome || "Allenamento");
+    s.esercizi = s.esercizi.filter(function (e) { return e && typeof e === "object" && Array.isArray(e.serie); });
+    s.esercizi.forEach(function (e) { e.nome = String(e.nome || ""); e.unita = e.unita || "kg"; });
+    return s;
+  });
   if (p.programma && typeof p.programma === "object") {
     d.programma.attivo = !!p.programma.attivo;
     d.programma.inizio = p.programma.inizio || null;
@@ -132,9 +147,9 @@ function consiglioColore(col) {
   return "Niente pesi. Cyclette leggera e mobilità. Non si salta la palestra: si cambia la seduta.";
 }
 function prossimaLettera() {
-  var ordine = ["A", "B", "C"];
-  for (var i = D.sedute.length - 1; i >= 0; i--) {
-    var k = ordine.indexOf(D.sedute[i].programma);
+  var ordine = ["A", "B", "C"], lista = seduteRecenti();
+  for (var i = 0; i < lista.length; i++) {
+    var k = ordine.indexOf(lista[i].programma);
     if (k > -1) return ordine[(k + 1) % 3];
   }
   return "A";
@@ -167,11 +182,15 @@ function attivaProgramma() {
 /* =========================================================
    STORICO: cercare i dati passati di un esercizio
    ========================================================= */
-function ultimaVolta(nome, escludiId) {
-  var k = chiaveNome(nome);
-  for (var i = D.sedute.length - 1; i >= 0; i--) {
-    var s = D.sedute[i];
-    if (s.id === escludiId) continue;
+// sedute dalla più recente alla più vecchia, secondo la data (non l'ordine di inserimento)
+function seduteRecenti() { return D.sedute.slice().sort(ordinaSedute); }
+
+// l'ultima volta che si è fatto un esercizio; "primaDi" limita alle sedute fino a quella data
+function ultimaVolta(nome, escludiId, primaDi) {
+  var k = chiaveNome(nome), lista = seduteRecenti();
+  for (var i = 0; i < lista.length; i++) {
+    var s = lista[i];
+    if (s.id === escludiId || (primaDi && s.data > primaDi)) continue;
     for (var j = 0; j < s.esercizi.length; j++) {
       if (chiaveNome(s.esercizi[j].nome) === k && s.esercizi[j].serie.length) return { data: s.data, ex: s.esercizi[j] };
     }
@@ -200,7 +219,7 @@ function unitaConosciuta(nome) {
     for (var j = 0; j < D.schede[i].esercizi.length; j++)
       if (chiaveNome(D.schede[i].esercizi[j].nome) === k) return D.schede[i].esercizi[j].unita || "kg";
   var u = ultimaVolta(nome);
-  return u ? (u.ex.unita || "kg") : "kg";
+  return u ? (u.ex.unita || "kg") : null; // null = esercizio nuovo, si lascia la scelta fatta
 }
 
 /* =========================================================
@@ -305,7 +324,10 @@ function bloccoProgramma() {
   }
   h += '<div class="card"><h3>Settimana ' + w + '</h3><p class="sub" style="margin-top:6px">' + esc(PROGRAMMA.settimane[w]) + '</p></div>';
 
-  if (col === "red") {
+  var rossaSegnata = D.sedute.some(function (s) { return s.data === oggi() && s.colore === "red-day"; });
+  if (col === "red" && rossaSegnata) {
+    h += '<div class="card"><h3>Giornata rossa segnata</h3><p class="sub" style="margin-top:6px">Oggi riposo attivo: cyclette leggera e mobilità. Si riprende con il prossimo check-in.</p></div>';
+  } else if (col === "red") {
     h += '<div class="card"><h3>Oggi: versione rossa</h3>'
       + '<ul><li>Niente pesi.</li><li>15-20 minuti di cyclette leggera.</li><li>Blocco di mobilità, lento.</li>'
       + '<li>Se un\'articolazione è gonfia, calda o arrossata: niente nemmeno la cyclette. Riposo e telefonata al medico.</li></ul>'
@@ -393,7 +415,7 @@ function vistaAllena() {
   h += '<div class="card">';
   if (!b.esercizi.length) h += '<div class="empty">Nessun esercizio. Aggiungine uno qui sotto.</div>';
   b.esercizi.forEach(function (ex, i) {
-    var prec = ultimaVolta(ex.nome, b.modificaId);
+    var prec = ultimaVolta(ex.nome, b.modificaId, b.data);
     h += '<div class="ex"><div class="exhead"><div><h3>' + esc(ex.nome) + '</h3>'
       + (ex.obiettivo ? '<div class="last">' + esc(ex.obiettivo) + '</div>' : '')
       + (prec ? '<div class="last">ultima volta (' + dataBreve(prec.data) + '): ' + esc(testoSerie(prec.ex)) + '</div>' : '')
@@ -771,8 +793,9 @@ var AZIONI = {
     if (!esercizi.length && !confirm("Non hai scritto nessuna serie. Salvare lo stesso?")) return;
     var s = { id: b.modificaId || b.id, creata: b.creata || Date.now(), data: b.data || oggi(), nome: b.nome, schedaId: b.schedaId, programma: b.programma,
       colore: b.colore, settimana: b.settimana, durezza: b.durezza, nota: b.nota, esercizi: esercizi };
-    if (b.modificaId) D.sedute = D.sedute.map(function (x) { return x.id === b.modificaId ? s : x; });
-    else D.sedute.push(s);
+    var esiste = D.sedute.some(function (x) { return x.id === s.id; });
+    if (esiste) D.sedute = D.sedute.map(function (x) { return x.id === s.id ? s : x; });
+    else D.sedute.push(s); // anche se l'originale era stato eliminato nel frattempo
     if (D.programma.attivo && b.programma && !D.programma.inizio) D.programma.inizio = s.data;
     D.bozza = null;
     salva(); avviso("Allenamento salvato."); vai("seduta", s.id);
@@ -788,6 +811,9 @@ var AZIONI = {
   "rifai-seduta": function (el) {
     if (D.bozza && !confirm("C'è già un allenamento in corso. Vuoi scartarlo?")) return;
     var s = trovaSeduta(el.getAttribute("data-id"));
+    // se viene da una scheda che esiste ancora, si riparte dalla scheda (programma incluso)
+    var sch = s.schedaId && trovaScheda(s.schedaId);
+    if (sch) { D.bozza = nuovaBozza(sch); salva(); vai("allena"); return; }
     var b = nuovaBozza(null);
     b.nome = s.nome;
     b.esercizi = s.esercizi.map(function (ex) {
@@ -887,8 +913,11 @@ function importa(file) {
     try {
       var p = JSON.parse(r.result);
       if (!p || !Array.isArray(p.sedute) || !Array.isArray(p.schede)) throw new Error("formato");
-      if (!confirm("Il backup contiene " + p.sedute.length + " allenamenti. Sostituire i dati attuali?")) return;
-      D = normalizza(p); D.avviato = true; salva(); avviso("Backup ripristinato."); vai("oggi");
+      var nuovi = normalizza(p); // controllato PRIMA di toccare i dati attuali
+      if (!nuovi.sedute.length && !nuovi.schede.length) throw new Error("vuoto");
+      var scartate = p.sedute.length - nuovi.sedute.length;
+      if (!confirm("Il backup contiene " + nuovi.sedute.length + " allenamenti" + (scartate > 0 ? " (" + scartate + " illeggibili verranno saltati)" : "") + ". Sostituire i dati attuali?")) return;
+      D = nuovi; D.avviato = true; salva(); avviso("Backup ripristinato."); vai("oggi");
     } catch (e) { avviso("Questo file non è un backup valido."); }
   };
   r.readAsText(file);
@@ -943,8 +972,11 @@ document.addEventListener("change", function (ev) {
   var el = ev.target;
   if (el.id === "prog-inizio" && el.value) { D.programma.inizio = el.value; salva(); disegna(); }
   if (el.id === "prog-settimana") { D.programma.settimanaManuale = +el.value; salva(); disegna(); }
-  if (el.id === "file-backup" && el.files[0]) importa(el.files[0]);
-  if (el.id === "nuovo-ex" && el.value) document.getElementById("nuovo-unita").value = unitaConosciuta(el.value);
+  if (el.id === "file-backup" && el.files[0]) { importa(el.files[0]); el.value = ""; }
+  if (el.id === "nuovo-ex" && el.value) {
+    var u = unitaConosciuta(el.value);
+    if (u) document.getElementById("nuovo-unita").value = u;
+  }
 });
 
 /* =========================================================
